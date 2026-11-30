@@ -97,12 +97,15 @@ MonomialPropagator<NumModes>::MonomialPropagator(const OperatorDict &initial_ope
     // A rank that threw here would strand its peers in the routing agreement below.
     mpi::guard_distributed(comm, [] { mpi::require_thread_support(); });
     const auto ranks = static_cast<size_t>(mpi::size(comm));
-    try {
-        parallel_ = detail::parallel::capture_thread_budget();
-    }
-    catch (const std::invalid_argument &e) {
-        throw PropagatorConfigError(e.what());
-    }
+    // Every rank parses its own environment; a rank that rejected it would strand its peers in the routing agreement.
+    parallel_ = mpi::guard_distributed(comm, [] {
+        try {
+            return detail::parallel::capture_thread_budget();
+        }
+        catch (const std::invalid_argument &e) {
+            throw PropagatorConfigError(e.what());
+        }
+    });
     const auto threads = static_cast<size_t>(parallel_.threads);
 
     if (logical_num_modes_ == 0 || logical_num_modes_ > NumModes) {
