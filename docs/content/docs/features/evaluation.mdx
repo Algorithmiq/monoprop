@@ -140,6 +140,16 @@ parameters:
 coeffs = sim.contract_partially(parameters, inplace=False)
 ```
 
+[load_coefficients][monoprop.monomial_propagator.MonomialPropagator.load_coefficients] is the
+counterpart: it writes a vector in that layout back as the evolved coefficients. Load into a copy to
+evaluate further gates from other coefficients without touching the original; `forget_graph=True`
+drops the copy's graph, as an in-place contraction would:
+
+```python notest
+candidate = copy.deepcopy(sim)
+candidate.load_coefficients(coeffs, forget_graph=True)
+```
+
 To read the fully evolved operator as a [MajoranaOperator][] (or [PauliOperator][] for
 [PauliPropagator][]) — without modifying the
 simulator — use [MajoranaPropagator.evolved_operator][majorana_propagator.MajoranaPropagator.evolved_operator]
