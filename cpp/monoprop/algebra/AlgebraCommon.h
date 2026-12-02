@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -245,6 +246,21 @@ auto support_cutoff(const Monomial<NumModes> &mono, unsigned int cutoff) -> bool
     return support_cutoff<NumModes>(mono, cutoff, NumModes);
 }
 
+// Rewrites a monomial in another basis: each set slot pos is replaced by row 2*NumModes - pos - 1 of the table, and
+// the rows are multiplied (XOR, phases dropped).
+template <size_t NumModes>
+auto change_basis(const Monomial<NumModes> &maj, const MonomialList<NumModes> &basis) -> Monomial<NumModes> {
+    Monomial<NumModes> new_maj;
+
+    size_t pos = maj.find_first();
+    while (pos < maj.size()) {
+        new_maj ^= materialize_row<NumModes>(basis, 2 * NumModes - pos - 1);
+        pos = maj.find_next(pos);
+    }
+
+    return new_maj;
+}
+
 namespace detail {
 
 template <size_t NumModes>
@@ -267,6 +283,47 @@ struct SupportCutoff {
     }
 };
 
+/*!
+ * \brief Length or support cutoff measured on the monomial rewritten by change_basis.
+ *
+ * The rewritten monomial is only measured, never stored. A monomial fully paired after the rewrite is kept, as by
+ * length_cutoff and support_cutoff. CutoffEvaluator lets scan workers call this concurrently: it must stay immutable
+ * after construction and read nothing outside itself (no caches, no mutable members, no outside references). Copies
+ * share one read-only table.
+ */
+template <size_t NumModes>
+class BasisChangeCutoff final {
+public:
+    /*!
+     * \param cutoff_type Length or Support.
+     * \param cutoff Largest kept length or support of the rewritten monomial.
+     * \param basis The change_basis table, 2 * logical_num_modes rows.
+     * \param logical_num_modes Active modes, as for LengthCutoff and SupportCutoff.
+     */
+    BasisChangeCutoff(CutoffType cutoff_type,
+                      unsigned int cutoff,
+                      MonomialList<NumModes> basis,
+                      size_t logical_num_modes)
+        : cutoff_type_(cutoff_type),
+          cutoff_(cutoff),
+          basis_(std::make_shared<const MonomialList<NumModes>>(std::move(basis))),
+          logical_num_modes_(logical_num_modes) {
+        assert(basis_->size() == 2 * logical_num_modes_);
+    }
+
+    auto operator()(const Monomial<NumModes> &mono) const -> bool {
+        const auto mapped = change_basis<NumModes>(mono, *basis_);
+        return cutoff_type_ == CutoffType::Length ? length_cutoff<NumModes>(mapped, cutoff_, logical_num_modes_)
+                                                  : support_cutoff<NumModes>(mapped, cutoff_, logical_num_modes_);
+    }
+
+private:
+    CutoffType cutoff_type_;
+    unsigned int cutoff_;
+    std::shared_ptr<const MonomialList<NumModes>> basis_;
+    size_t logical_num_modes_;
+};
+
 // std::function::target, out of line on purpose: GCC cannot see that the function's manager writes
 // the _Any_data scratch before target() reads it back, so inlining the read into the caller yields a
 // bogus -Wmaybe-uninitialized. The lookup runs once per evaluator, never inside a scan loop.
@@ -281,7 +338,8 @@ public:
     explicit CutoffEvaluator(const CutoffFn<NumModes> &cutoff_fn)
         : cutoff_fn_(cutoff_fn),
           length_cutoff_(cutoff_target<LengthCutoff<NumModes>>(cutoff_fn)),
-          support_cutoff_(cutoff_target<SupportCutoff<NumModes>>(cutoff_fn)) {}
+          support_cutoff_(cutoff_target<SupportCutoff<NumModes>>(cutoff_fn)),
+          basis_change_cutoff_(cutoff_target<BasisChangeCutoff<NumModes>>(cutoff_fn)) {}
 
     auto length_cutoff() const -> const LengthCutoff<NumModes> * { return length_cutoff_; }
 
@@ -290,12 +348,15 @@ public:
     /*!
      * \brief Whether scan workers may evaluate this cutoff concurrently.
      *
-     * True only when the predicate is one of the typed built-in cutoffs (LengthCutoff, SupportCutoff),
-     * whose evaluation reads only their own immutable fields. Any other predicate is opaque, even a
-     * stateless lambda: the evaluator cannot inspect it, and a const std::function says nothing about what
-     * its target does. Opaque predicates, including the basis-change closures, keep the serial scan.
+     * True only when the predicate is one of the typed built-in cutoffs (LengthCutoff, SupportCutoff,
+     * BasisChangeCutoff), whose evaluation reads only their own immutable fields. The match is on the exact type, so
+     * a wrapper around one of them is opaque. Any other predicate is opaque, even a stateless lambda: the evaluator
+     * cannot inspect it, and a const std::function says nothing about what its target does. Opaque predicates keep
+     * the serial scan.
      */
-    auto parallel_safe() const noexcept -> bool { return length_cutoff_ != nullptr || support_cutoff_ != nullptr; }
+    auto parallel_safe() const noexcept -> bool {
+        return length_cutoff_ != nullptr || support_cutoff_ != nullptr || basis_change_cutoff_ != nullptr;
+    }
 
     auto operator()(const Monomial<NumModes> &mono) const -> bool {
         if (length_cutoff_ != nullptr) {
@@ -304,11 +365,15 @@ public:
         if (support_cutoff_ != nullptr) {
             return (*support_cutoff_)(mono);
         }
+        if (basis_change_cutoff_ != nullptr) {
+            return (*basis_change_cutoff_)(mono);
+        }
         return cutoff_fn_(mono);
     }
 
     // Fast path when popcount(mono) is known: the predicate is `xor_sum==0 || (popcount/or_sum)<=cutoff`,
-    // so popcount<=cutoff alone proves keep without reading the bitset (or_sum<=popcount makes support safe).
+    // so popcount<=cutoff alone proves keep without reading the bitset (or_sum<=popcount makes support safe). A basis
+    // change rewrites the monomial first, so its popcount proves nothing: no fast path.
     auto passes_with_popcount(const Monomial<NumModes> &mono, size_t popcount_sum) const -> bool {
         if (length_cutoff_ != nullptr) {
             if (popcount_sum <= length_cutoff_->cutoff) {
@@ -321,6 +386,9 @@ public:
                 return true;
             }
             return (*support_cutoff_)(mono);
+        }
+        if (basis_change_cutoff_ != nullptr) {
+            return (*basis_change_cutoff_)(mono);
         }
         return cutoff_fn_(mono);
     }
@@ -381,6 +449,7 @@ private:
     const CutoffFn<NumModes> &cutoff_fn_;
     const LengthCutoff<NumModes> *length_cutoff_;
     const SupportCutoff<NumModes> *support_cutoff_;
+    const BasisChangeCutoff<NumModes> *basis_change_cutoff_;
 };
 
 } // namespace detail
