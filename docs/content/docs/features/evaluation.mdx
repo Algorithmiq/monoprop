@@ -146,8 +146,8 @@ evaluate further gates from other coefficients without touching the original; `f
 drops the copy's graph, as an in-place contraction would:
 
 ```python notest
-candidate = copy.deepcopy(sim)
-candidate.load_coefficients(coeffs, forget_graph=True)
+scratch = copy.deepcopy(sim)
+scratch.load_coefficients(coeffs, forget_graph=True)
 ```
 
 To read the fully evolved operator as a [MajoranaOperator][] (or [PauliOperator][] for
