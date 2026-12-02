@@ -356,6 +356,14 @@ public:
     /// term. Use evolved_operator_terms() when positions must mean something.
     auto contract_partially(const VecD &parameters, bool inplace) -> VecD;
 
+    /// Replace the evolved coefficients -- the operator's in Heisenberg, the state's in Schrodinger -- with `coeffs`,
+    /// laid out as contract_partially() returns them: this rank's shard blocks in ascending shard order, size()
+    /// entries in total. With `forget_graph` the graph is dropped as by an in-place contraction; otherwise it replays
+    /// on top of the loaded values. Rank-local, no MPI. A length other than size() throws std::invalid_argument
+    /// before anything changes. Afterwards earlier functionals reject calls, term_expectation_values() refuses in
+    /// Heisenberg, and later builds do not report routing coverage (a loaded object is an evaluation scratch copy).
+    auto load_coefficients(const VecD &coeffs, bool forget_graph) -> void;
+
     /// Decoded (indices, coefficient) terms with |coeff| >= atol (atol = 0 keeps stored zeros), over every store of
     /// this rank, each decoded by its own index; rank-local, so the global operator is the union over ranks.
     /// Coefficients are rounded to 1e-12. Contracts non-inplace. Core term excluded.

@@ -195,6 +195,16 @@ def _scenario_full(spec: dict[str, Any]) -> dict[str, Any]:
     out["copy"]["scaled_energy"] = _hex(duplicate.expectation_value(params))
     out["copy"]["source_energy"] = _hex(graph.expectation_value(params))
 
+    # Load the contracted coefficients into a copy and drop its graph: it answers the replayed energy.
+    loaded = copy.deepcopy(graph)
+    loaded.load_coefficients(
+        graph.contract_partially(params, inplace=False), forget_graph=True
+    )
+    out["loaded"] = {
+        "energy": _hex(loaded.expectation_value([])),
+        "layers": loaded.graph_layers,
+    }
+
     # Coefficient-informed construction: the circuit's own parameters seed the lower-atol truncation.
     informed = problem.make(lower_atol=spec.get("informed_atol", 1e-3))
     informed.build_graph(problem.circuit)
