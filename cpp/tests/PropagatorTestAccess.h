@@ -48,6 +48,8 @@ struct PropagatorTestAccess {
 
     // The (P, T) router the root prepared at construction.
     static auto router(const Propagator &p) -> const routing::Router & { return *p.router_; }
+
+    static auto routing_coverage_reported(const Propagator &p) -> bool { return p.routing_coverage_reported_; }
 };
 
 } // namespace monoprop::detail
