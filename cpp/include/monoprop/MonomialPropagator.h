@@ -361,7 +361,7 @@ public:
     /// entries in total. With `forget_graph` the graph is dropped as by an in-place contraction; otherwise it replays
     /// on top of the loaded values. Rank-local, no MPI. A length other than size() throws std::invalid_argument
     /// before anything changes. Afterwards earlier functionals reject calls, term_expectation_values() refuses in
-    /// Heisenberg, and later builds do not report routing coverage (a loaded object is an evaluation scratch copy).
+    /// Heisenberg, and later builds do not report routing coverage.
     auto load_coefficients(const VecD &coeffs, bool forget_graph) -> void;
 
     /// Decoded (indices, coefficient) terms with |coeff| >= atol (atol = 0 keeps stored zeros), over every store of
