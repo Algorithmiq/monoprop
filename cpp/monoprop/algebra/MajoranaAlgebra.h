@@ -216,17 +216,4 @@ auto decode_coeff(const std::complex<double> &coeff, const Monomial<NumModes> &m
     return coeff * hermitian_coefficient<NumModes>(maj);
 }
 
-template <size_t NumModes>
-auto change_basis(const Monomial<NumModes> &maj, const MonomialList<NumModes> &basis) -> Monomial<NumModes> {
-    Monomial<NumModes> new_maj;
-
-    size_t pos = maj.find_first();
-    while (pos < maj.size()) {
-        new_maj ^= materialize_row<NumModes>(basis, 2 * NumModes - pos - 1);
-        pos = maj.find_next(pos);
-    }
-
-    return new_maj;
-}
-
 } // namespace monoprop
