@@ -194,7 +194,8 @@ public:
 
     /// Per-layer (cos_inds, local_cycles, cross_rank_sin_send, cross_rank_sin_recv) of the sole shard (launch-time
     /// T = 1 only, any P -- see sole_shard_). local_cycles is always empty: local cycles are folded into
-    /// cross_rank[my_rank].
+    /// cross_rank[my_rank]. Indices are rows as the layer numbered them: under blockwise truncation, the rows of the
+    /// layer's block before its end removed the retired ones (RowFrame).
     using LocalCycleData = std::tuple<size_t, size_t, int>;
     using CrossRankData = std::tuple<VecZ, VecI>; // (indices, phases)
     using LayerData =
@@ -312,8 +313,9 @@ public:
     /// `gate_indices`, each run one truncation block. Inside a block the structural cutoff is suspended;
     /// once the block's last monomial in processing order (its first in circuit order in Heisenberg, its
     /// last in Schrodinger) has been applied, every row the block created that is unpaired, fails the
-    /// cutoff and, in a seeded build, has |coeff| < upper_atol is retired. The initial rows are never
-    /// retired, and every call closes its last block.
+    /// cutoff and, in a seeded build, has |coeff| < upper_atol is retired: removed from the store, with the
+    /// block's other rows moved down over it, so size() counts live rows only and a later block that creates the
+    /// same monomial gives it a new row. The initial rows are never retired, and every call closes its last block.
     /// nullopt is standard truncation; one block per monomial is identical to it.
     ///
     /// With max_sins() set, each row carries the fewest sine factors on any path that reached it, and a
