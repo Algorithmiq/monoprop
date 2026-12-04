@@ -44,8 +44,9 @@ public:
 // those rows. Row layout: slot 0 = popcount c (or kOverflowMarker if c > inline_width_), slots 1..c =
 // ascending set-bit positions; stride_ is fixed for the container's life so row offsets stay stable.
 // inline_width_ is a free parameter -- any width is correct, over-long rows spill losslessly to overflow.
-// Rows are append-only; erase_row only unhooks a row from the lookup, so the lookup holds at most one
-// row per monomial while the rows themselves may repeat an erased monomial.
+// Rows are appended; erase_row only unhooks a row from the lookup, so the lookup holds at most one
+// row per monomial while the rows themselves may repeat an erased monomial, until compact_tail() drops the
+// erased rows of a tail and renumbers the rest of it.
 // Single-writer: every mutation (growth, set, overflow, table insertion) runs on one thread. The const lookups
 // (find, find_batch, find_batch_positions) may run concurrently only while nothing mutates the store.
 template <size_t NumModes>
@@ -416,6 +417,41 @@ public:
         }
     }
 
+    /*! @brief Keeps the rows below `floor` and `survivors`, which move to rows floor, floor + 1, ... in order, and
+     *  removes every other row of [floor, size()).
+     *
+     *  `survivors` must be strictly ascending within [floor, size()), and every removed row must already be out of
+     *  the lookup (erase_row()); the lookup then finds each moved monomial at its new row. Capacity is kept.
+     */
+    auto compact_tail(size_t floor, std::span<const TermIndex> survivors) -> void {
+        assert(floor + survivors.size() <= size_);
+        for (size_t k = 0; k < survivors.size(); ++k) {
+            const size_t from = survivors[k];
+            const size_t to = floor + k;
+            assert(from >= to && from < size_ && (k == 0 || survivors[k - 1] < survivors[k]));
+            if (from == to) {
+                continue;
+            }
+            repoint_slot_(from, to);
+            std::copy_n(&rows_[from * stride_], stride_, &rows_[to * stride_]);
+            if (!overflow_.empty()) {
+                if (const auto it = overflow_.find(from); it != overflow_.end()) {
+                    const value_type spilled = it->second;
+                    overflow_[to] = spilled;
+                }
+                else {
+                    overflow_.erase(to);
+                }
+            }
+        }
+        const size_t kept = floor + survivors.size();
+        if (!overflow_.empty()) {
+            std::erase_if(overflow_, [kept](const auto &entry) { return entry.first >= kept; });
+        }
+        size_ = kept;
+        rows_.resize(kept * stride_);
+    }
+
     /*! @brief Number of rows reachable through the lookup; size() minus the erased rows. */
     [[nodiscard]] auto indexed_count() const -> size_t { return table_.count; }
 
@@ -514,6 +550,18 @@ private:
     [[nodiscard]] auto capacity() const -> size_t { return rows_.capacity() / stride_; }
     auto reserve_rows(size_t n) -> void { rows_.reserve(n * stride_); }
     auto reserve_index(size_t n) -> void { table_.rehash_to(slots_for_(n + 1)); }
+
+    // The lookup entry of row `from` names row `to` instead; row `from` must still hold its monomial.
+    auto repoint_slot_(size_t from, size_t to) -> void {
+        const uint32_t h = fold_hash(row(from));
+        for (size_t s = spread(h) & table_.mask; table_.slots[s].idx != kEmptySlot; s = (s + 1) & table_.mask) {
+            if (table_.slots[s].idx == static_cast<TermIndex>(from)) {
+                table_.slots[s].idx = static_cast<TermIndex>(to);
+                return;
+            }
+        }
+        assert(false && "compact_tail: a kept row is not in the lookup");
+    }
 
     // Insert (idx, h) into the table with no duplicate probe — callers on this path insert provably distinct
     // keys (⊕G-injective miss batches, clone re-insertion).

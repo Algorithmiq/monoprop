@@ -137,7 +137,7 @@ auto pare_graph_owner(const MPGraph &graph,
         }
     }
 
-    return MPGraph(graph.is_schrodinger(), std::move(layers));
+    return MPGraph(graph.is_schrodinger(), std::move(layers), graph.newest_first());
 }
 
 } // namespace monoprop::detail

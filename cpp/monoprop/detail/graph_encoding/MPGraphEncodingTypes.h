@@ -176,4 +176,28 @@ struct LayerCore final {
     size_t gate_index = 0;
 };
 
+/*
+ * The rows one stretch of layers created on one shard, and what became of them when the stretch closed: a truncation
+ * block, or the layers of one build_graph call without blocks. The stretch's layers number its rows [floor, end), the
+ * rows before it below floor, and every row below floor keeps its number for good.
+ *
+ * A compacted frame dropped the rows blockwise truncation retired: `survivors` (ascending, within [floor, end)) moved
+ * to floor, floor + 1, ..., and the rest were removed. An identity frame kept every row in place. Replay moves
+ * coefficient vectors at its frames' edges the same way (RowFrameSweep.h), so a frame's layers see their own numbering
+ * while every later layer sees the compacted one.
+ */
+struct RowFrame final {
+    uint64_t floor = 0;               // the store size when the stretch began
+    uint64_t end = 0;                 // the store size when it closed, before compaction
+    std::vector<TermIndex> survivors; // compacted only: the rows kept, ascending
+    bool compacted = false;           // false: every row of [floor, end) kept its number
+
+    //! One past the last row the frame leaves in the store: the next frame's floor.
+    [[nodiscard]] auto kept_end() const -> uint64_t { return compacted ? floor + survivors.size() : end; }
+    //! Frame row of kept row `k` (0-based from floor).
+    [[nodiscard]] auto source(size_t k) const -> size_t {
+        return compacted ? static_cast<size_t>(survivors[k]) : static_cast<size_t>(floor) + k;
+    }
+};
+
 } // namespace monoprop
