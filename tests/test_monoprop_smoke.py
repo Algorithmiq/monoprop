@@ -147,6 +147,7 @@ _GRAPH_LEDGER_KEYS = (
     "cos_data_bytes",
     "cross_rank_bytes",
     "exchange_layout_bytes",
+    "row_frame_bytes",
 )
 _GRAPH_DIAGNOSTIC_KEYS = (
     "d_slot_record_bytes",
