@@ -531,12 +531,7 @@ auto MonomialPropagator<NumModes>::set_parameter_mapping(const VecZ &parameter_m
                 auto &target = graph.get_layer(layer);
                 auto new_core = std::make_shared<LayerCore>(target.core());
                 new_core->param_index = new_param_index;
-                if (const CosMask *pruned = target.pruned_cos()) {
-                    target = Layer(std::move(new_core), *pruned);
-                }
-                else {
-                    target = Layer(std::move(new_core));
-                }
+                target = target.with_core(std::move(new_core));
             }
         });
     });
