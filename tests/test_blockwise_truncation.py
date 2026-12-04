@@ -381,10 +381,11 @@ def test_retired_monomial_regenerated_in_a_later_block():
         hamiltonian, circuit, theta, STATE, **kwargs
     )
     np.testing.assert_allclose(grad, fd, atol=1e-7)
-    # Every row is either reachable through the lookup or retired, and some retired monomial is
-    # held again by a live row: the store repeats it.
+    # A block end frees the rows it retires, so the store holds each live monomial once: the
+    # regenerated one included.
     live_terms = mp.evolved_operator(theta, atol=0.0).terms
-    assert mp.size() == len([t for t in live_terms if t]) + _retired_rows(mp)
+    assert _retired_rows(mp) > 0
+    assert mp.size() == len([t for t in live_terms if t])
 
 
 def test_evolved_operator_matches_oracle_without_duplicates():

@@ -86,9 +86,11 @@ The Heisenberg sweep consumes gates from last to first, so a block's truncation
 point comes after its *first* gate in circuit order. The Schrödinger picture applies
 gates from first to last, so there it comes after the block's *last* gate. Blocks
 keep more monomials than per-rotation truncation at the same cutoff, so expect a
-larger graph. A dropped monomial also stays in memory: `size()` counts it, but
-nothing reads it again, and a later gate that produces the same monomial starts it
-afresh.
+larger graph. A block end frees the monomials it drops: `size()` counts only the
+monomials still in play, and a later gate that produces a dropped monomial again
+starts it afresh. Replay processes a dropped monomial only inside its own block: the
+cosine terms of later rotations skip it, and the cosine count of `graph_size()` does
+not include it.
 
 Blockwise truncation works with every coefficient tolerance, thread count and MPI.
 `lower_atol` still applies to every rotation. With `upper_atol`, a seeded build

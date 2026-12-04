@@ -36,6 +36,7 @@
 #include "monoprop/Validation.h"
 #include "monoprop/algebra/Algebra.h"
 #include "monoprop/core/Monomial.h"
+#include "monoprop/detail/evolution/CosineRecompute.h"
 #include "monoprop/detail/evolution/layer_build/Common.h"
 #include "monoprop/detail/evolution/layer_build/Engine.h"
 #include "monoprop/detail/evolution/layer_build/FusedApply.h"
@@ -82,9 +83,10 @@
  * over-limit miss and answers with the target's pre-gate count, and the source merges that answer when it consumes it,
  * so an owner only ever writes its own counts; the destination's resolve scatter then stays serial. Under blockwise
  * truncation the gates inside a block traverse with a pass-all cutoff, and a block's last gate ends with one more
- * checkpointed phase (retire) in which every owner retires the failing unpaired rows its shard gained in the block's
- * earlier gates and closes its shard's row frame (close_row_frame); an opaque cutoff retires every shard on the
- * primary, as it traverses them. Without blocks, the last phase closes the call's rows as one frame.
+ * checkpointed phase in which every owner closes its shard's row frame (close_row_frame): it retires the failing
+ * unpaired rows the block's earlier gates created and compacts the survivors over them; an opaque cutoff closes every
+ * shard on the primary, as it traverses them. Without blocks, the last phase closes the call's rows as one frame that
+ * keeps them all.
  *
  * The identity generator skips the exchange phases; with one flat owner there is no cross owner, so only the resolve
  * and consume work is skipped, and same-shard resolution still runs. Row insertion order is therefore cross-owner
@@ -417,57 +419,76 @@ auto pass_all_cutoff_fn() -> const CutoffFn<NumModes> & {
     return fn;
 }
 
-/*
- * The block-end sweep on one shard: retires every row in [first, last) that is unpaired, fails `cutoff_fn` and is not
- * rescued by `upper_atol` on `coeffs` (null: no rescue). Rows of [first, last) are all live. Rows are owner-local, so
- * the sweep needs no communication. Evaluates `cutoff_fn`, so an opaque predicate needs the exclusive phase.
- */
-template <size_t NumModes>
-auto retire_block_rows(MPOperator<NumModes> &op,
-                       size_t first,
-                       size_t last,
-                       const CutoffFn<NumModes> &cutoff_fn,
-                       std::optional<double> upper_atol,
-                       const VecD *coeffs) -> void {
-    if (first >= last) {
-        return;
-    }
-    const CutoffEvaluator<NumModes> cutoff_eval{cutoff_fn};
-    const auto even_mask = monoprop::even_bits<2 * NumModes, LSb0>();
-    std::vector<TermIndex> retired;
-    for (size_t r = first; r < last; ++r) {
-        const auto mono = op.store->row(r);
-        // Paired in the native basis is what scores against the reference state; a basis_change cutoff could
-        // otherwise fail such a row.
-        if (monoprop::is_paired<NumModes>(mono, even_mask) || cutoff_eval(mono)) {
-            continue;
-        }
-        if (coeffs != nullptr && upper_atol.has_value() && r < coeffs->size()
-            && std::abs((*coeffs)[r]) >= *upper_atol) {
-            continue;
-        }
-        retired.push_back(static_cast<TermIndex>(r));
-    }
-    op.retire_rows(retired);
-}
-
 /*!
  * \brief Close the row frame of one shard: its rows [floor, store size) and the graph's `layers` newest layers, which
- *        built them (RowFrame). Every row keeps its number, so replay moves nothing at the frame's edges.
+ *        built them (RowFrame).
  *
- * \param state  The shard; its graph's `layers` newest layers get the frame.
- * \param floor  The store size before the frame's first layer was built.
- * \param layers The number of layers the frame spans.
+ * With `cutoff_fn`, a block end, the frame first retires every row that is unpaired, fails the cutoff and is not
+ * rescued by `upper_atol` on `coeffs`; without it, every row stays. Once the shard has compacted a block, the layers
+ * get the frame: a compacted one also freezes each layer's own-rows cosine part, then removes the retired rows and
+ * moves the survivors down, `coeffs` with them. Rows are owner-local, so this needs no communication; it evaluates
+ * `cutoff_fn`, so an opaque predicate needs the exclusive phase.
+ *
+ * \param state      The shard; its graph's `layers` newest layers get the frame.
+ * \param floor      The store size before the frame's first layer was built.
+ * \param layers     The number of layers the frame spans.
+ * \param cutoff_fn  The block's cutoff, or null when the frame retires nothing.
+ * \param upper_atol Rescues a row whose `coeffs` magnitude reaches it; none: no rescue.
+ * \param coeffs     The shard's coefficients, compacted with the rows; null: no rescue and nothing to move.
+ * \param basis      The basis the own-rows cosine parts are computed in.
  */
 template <size_t NumModes>
-auto close_row_frame(ShardState<NumModes> &state, size_t floor, size_t layers) -> void {
+auto close_row_frame(ShardState<NumModes> &state,
+                     size_t floor,
+                     size_t layers,
+                     const CutoffFn<NumModes> *cutoff_fn,
+                     std::optional<double> upper_atol,
+                     VecD *coeffs,
+                     Basis basis) -> void {
+    MPOperator<NumModes> &op = state.op;
+    const size_t end = op.size();
+    std::vector<TermIndex> survivors;
+    std::vector<TermIndex> retired;
+    if (cutoff_fn != nullptr && floor < end) {
+        const CutoffEvaluator<NumModes> cutoff_eval{*cutoff_fn};
+        const auto even_mask = monoprop::even_bits<2 * NumModes, LSb0>();
+        for (size_t r = floor; r < end; ++r) {
+            const auto mono = op.store->row(r);
+            // Paired in the native basis is what scores against the reference state; a basis_change cutoff could
+            // otherwise fail such a row.
+            const bool keep = monoprop::is_paired<NumModes>(mono, even_mask) || cutoff_eval(mono)
+                              || (coeffs != nullptr && upper_atol.has_value() && r < coeffs->size()
+                                  && std::abs((*coeffs)[r]) >= *upper_atol);
+            (keep ? survivors : retired).push_back(static_cast<TermIndex>(r));
+        }
+    }
+    const bool compacts = !retired.empty();
+    if (!compacts && !op.compacted()) {
+        return; // no layer before this one renumbered a row: the frame changes nothing
+    }
     auto frame = std::make_shared<RowFrame>();
     frame->floor = floor;
-    frame->end = state.op.size();
+    frame->end = end;
+    frame->compacted = compacts;
+    if (compacts) {
+        frame->survivors = std::move(survivors);
+    }
     MPGraph &graph = state.graph;
     const size_t total = graph.layers();
     for (size_t k = 0; k < layers; ++k) {
-        graph.get_layer(graph.newest_first() ? k : total - 1 - k).set_frame(frame, nullptr);
+        Layer &layer = graph.get_layer(graph.newest_first() ? k : total - 1 - k);
+        std::shared_ptr<const CosMask> own;
+        if (compacts) {
+            own = std::make_shared<const CosMask>(
+                own_rows_cos_mask<NumModes>(op.inverted_index(), layer.traversal(), basis, floor));
+        }
+        layer.set_frame(frame, std::move(own));
+    }
+    if (compacts) {
+        if (coeffs != nullptr) {
+            compact_row_values(*coeffs, floor, frame->survivors);
+        }
+        op.compact_block(floor, frame->survivors, retired);
     }
 }
 
@@ -961,31 +982,31 @@ auto run_gates(parallel::Options options,
                     return;
                 }
             }
-            /* The block-end sweep, after the gate's last checkpoint: informed construction rescues by the coefficients
-             * the new layer's replay has just evolved. The last gate kept the structural cutoff, so only the rows of
-             * the block's earlier gates, [block_start, this gate's combined_size), need it. Each owner sweeps its own
-             * shard and closes its row frame; an opaque cutoff sweeps every shard on the primary, as the traversal
-             * does. */
+            /* The block end, after the gate's last checkpoint: informed construction rescues by the coefficients the
+             * new layer's replay has just evolved. The last gate kept the structural cutoff, so only the rows of the
+             * block's earlier gates, [block_start, this gate's combined_size), can fail it; its own rows pass. Each
+             * owner closes its own shard's row frame; an opaque cutoff closes every shard on the primary, as the
+             * traversal does. */
             if (blockwise && block_end) {
-                const auto retire = [&](size_t s) {
+                const auto close = [&](size_t s) {
                     Frame &f = *frames[s];
                     ShardState<NumModes> &state = *shards[s];
-                    retire_block_rows<NumModes>(state.op,
-                                                f.block_start,
-                                                f.work->scan.combined_size,
-                                                ctx.cutoff_fn,
-                                                ctx.upper_atol,
-                                                Informed ? f.coeffs : nullptr);
-                    close_row_frame<NumModes>(state, f.block_start, f.block_layers);
+                    close_row_frame<NumModes>(state,
+                                              f.block_start,
+                                              f.block_layers,
+                                              &ctx.cutoff_fn,
+                                              ctx.upper_atol,
+                                              Informed ? f.coeffs : nullptr,
+                                              ctx.basis);
                     f.block_start = state.op.size();
                     f.block_layers = 0;
                 };
-                const bool swept = owner_traversal ? phase(failure, t, [&] { retire(t); }) : exclusive_phase([&] {
+                const bool closed = owner_traversal ? phase(failure, t, [&] { close(t); }) : exclusive_phase([&] {
                     for (size_t s = 0; s < threads; ++s) {
-                        retire(s);
+                        close(s);
                     }
                 });
-                if (!swept) {
+                if (!closed) {
                     return;
                 }
             }
@@ -995,9 +1016,15 @@ auto run_gates(parallel::Options options,
         static_cast<void>(phase(failure, t, [&] {
             frame.work.reset();
             if constexpr (!Fused) {
-                // Without blocks the call's layers form one row frame.
+                // Without blocks the call's layers form one row frame, which keeps every row.
                 if (!blockwise) {
-                    close_row_frame<NumModes>(own, frame.block_start, frame.block_layers);
+                    close_row_frame<NumModes>(own,
+                                              frame.block_start,
+                                              frame.block_layers,
+                                              nullptr,
+                                              std::nullopt,
+                                              nullptr,
+                                              ctx.basis);
                 }
             }
             own.op.warm_caches(schrodinger);
