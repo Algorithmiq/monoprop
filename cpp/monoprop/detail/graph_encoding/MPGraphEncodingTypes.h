@@ -168,6 +168,11 @@ struct LayerCore final {
     // scaled_count = fold truncation bound = operator size after this layer's partner inserts.
     std::vector<uint64_t> generator_words;
     uint64_t scaled_count = 0;
+    /* Blockwise truncation: the store size when this layer's truncation block began. A row below it that is
+     * retired was retired at an earlier block's end, so nothing after that block reads it again, and the fold
+     * leaves it out. A row at or above it was created in this layer's block and stays in the fold even once
+     * retired, as the block's later layers read it. 0 keeps every retired row in the fold. */
+    uint64_t retired_floor = 0;
 
     // Rotation angle = parameters[param_index] * gen_coeff.
     size_t param_index = 0;

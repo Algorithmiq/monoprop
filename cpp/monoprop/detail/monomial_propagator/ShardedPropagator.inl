@@ -339,7 +339,8 @@ auto MonomialPropagator<NumModes>::replay_(const VecD &mapped_params, Request &&
         callbacks.push_back(detail::make_cos_callbacks<NumModes>(shards_[shard]->op.inverted_index(),
                                                                  requests.back().graph,
                                                                  basis_,
-                                                                 detail::parallel::serial));
+                                                                 detail::parallel::serial,
+                                                                 &shards_[shard]->op.retired_words_));
     }
     auto outcome = detail::sharded::replay_shards(requests, mapped_params, callbacks, parallel_, world_, rounds_.get());
     if (outcome.error) {

@@ -627,7 +627,8 @@ auto run_gates(parallel::Options options,
                         frame.seed_callbacks = make_cos_callbacks<NumModes>(own.op.inverted_index(),
                                                                             *frame.seed_view,
                                                                             ctx.basis,
-                                                                            parallel::serial);
+                                                                            parallel::serial,
+                                                                            &own.op.retired_words_);
                         auto &entry = seed_job.owners[t];
                         entry.coeffs = &frame.informed;
                         entry.graph = &*frame.seed_view;
@@ -877,7 +878,7 @@ auto run_gates(parallel::Options options,
                     else if constexpr (Informed) {
                         // The cosine set is not persisted on the layer; it drives only this gate's replay.
                         work.core = work.engine->finish(std::move(work.scan.cos_all), &work.cos);
-                        stamp_layer_metadata<NumModes>(*work.core, gen, own.op);
+                        stamp_layer_metadata<NumModes>(*work.core, gen, own.op, frame.block_start);
                         append(own, work.core, idx);
                         // After the inserts, before the new layer's endpoints are read.
                         own.op.extend_from_current_picture(*frame.coeffs, schrodinger);
@@ -898,7 +899,7 @@ auto run_gates(parallel::Options options,
                     }
                     else {
                         auto storage = work.engine->finish(std::move(work.scan.cos_all), nullptr);
-                        stamp_layer_metadata<NumModes>(*storage, gen, own.op);
+                        stamp_layer_metadata<NumModes>(*storage, gen, own.op, frame.block_start);
                         append(own, std::move(storage), idx);
                     }
                 })) {

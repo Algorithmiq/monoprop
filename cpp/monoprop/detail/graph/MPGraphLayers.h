@@ -47,6 +47,7 @@ struct LayerTraversal final {
     auto stored_cos() const -> const CosMask * { return pruned_cos_; }
 
     auto scaled_count() const -> uint64_t { return core_->scaled_count; }
+    auto retired_floor() const -> uint64_t { return core_->retired_floor; }
     auto generator_words() const -> const std::vector<uint64_t> & { return core_->generator_words; }
 
     auto cross_rank_rank_count() const -> size_t { return core_->cross_rank.rank_count(); }

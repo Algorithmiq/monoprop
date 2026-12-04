@@ -136,10 +136,11 @@ struct MPOperator {
     Basis basis{Basis::Majorana};
     mutable std::optional<InvertedIndex<NumModes>> inverted_index_{std::nullopt};
     /* Retired rows (blockwise truncation), one bit per row, word-aligned like the inverted index. A
-     * retired row stays in the store and the inverted index -- replay's cosine fold of the layers where it
-     * was still live must keep scaling it -- but is unhooked from the lookup and masked out of the build
-     * scan, so it never again sources or receives a sine. Empty until the first retirement; rows past its
-     * end are live. */
+     * retired row stays in the store and the inverted index -- replay's cosine fold of the layers of its
+     * own block must keep scaling it -- but is unhooked from the lookup and masked out of the build scan,
+     * so it never again sources or receives a sine. The folds of later blocks' layers leave it out
+     * (LayerCore::retired_floor). Empty until the first retirement; rows past its end are live. Callbacks
+     * hold a pointer to this vector and read it at each call. */
     std::vector<uint64_t> retired_words_;
     size_t retired_count_{0uz};
     /* Max-sins truncation: per row, the fewest sine factors on any path that reached it (see SinTrack).

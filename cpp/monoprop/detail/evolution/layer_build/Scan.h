@@ -502,10 +502,10 @@ auto fused_find_and_collect_range(const MPOperator<NumModes> &op,
                                 && (fused_scale_coeffs != nullptr || coeffs.size() >= ham.size());
     // Bound once: each access to the thread_local `nz` would otherwise go through the TLS lookup.
     const std::span<const EvenParityNzWord> nz_words(nz);
-    /* Retired rows (blockwise truncation) are cos-scaled like any anticommuting row, so the cosine set
-     * stays the replay fold, but never emit: masking emission alone keeps them from sourcing a sine.
-     * Rows past the mask's end are live. kMasked = false is the unchanged loop for an operator that
-     * never retired a row. */
+    /* Retired rows (blockwise truncation) neither emit nor join the cosine set: every row retired so far
+     * was retired at an earlier block's end, below this layer's retired_floor, where the replay fold drops
+     * it too (dead_fold_bits()). Rows past the mask's end are live. kMasked = false is the unchanged loop
+     * for an operator that never retired a row. */
     const std::span<const uint64_t> retired = op.retired_words();
     auto emit_pass = [&]<bool kMasked>() {
         for (size_t kw = 0; kw < nz_words.size(); ++kw) {
@@ -525,12 +525,6 @@ auto fused_find_and_collect_range(const MPOperator<NumModes> &op,
                 }
             }
             if (word_aligned_cos && fused_scale_coeffs != nullptr) {
-                if constexpr (kMasked) {
-                    for (uint64_t m = w.overlap & ~live; m; m &= m - 1) {
-                        const size_t i = w.base + static_cast<size_t>(std::countr_zero(m));
-                        fused_scale_coeffs[i] *= fused_scale_cos;
-                    }
-                }
                 // Fused cos sweep: scaling in place here is what replaces building a cosine set.
                 for (uint64_t m = live; m; m &= m - 1) {
                     const size_t tz = static_cast<size_t>(std::countr_zero(m));
@@ -549,7 +543,7 @@ auto fused_find_and_collect_range(const MPOperator<NumModes> &op,
             else if (word_aligned_cos) {
                 // No orbital gate: record the whole word in the cosine set, then per bit apply the atol
                 // gate before the popcount row read — deferring popcount saves random packed-row loads.
-                cos_b.push_word(w.base, w.overlap);
+                cos_b.push_word(w.base, live);
                 for (uint64_t m = live; m; m &= m - 1) {
                     const size_t tz = static_cast<size_t>(std::countr_zero(m));
                     const size_t i = w.base + tz;
@@ -572,12 +566,12 @@ auto fused_find_and_collect_range(const MPOperator<NumModes> &op,
                     if (mono_pop > static_cast<size_t>(*only_rotate_len_k)) {
                         continue;
                     }
-                    cos_b.push_index(i);
                     if constexpr (kMasked) {
                         if (((live >> tz) & 1u) == 0) {
                             continue;
                         }
                     }
+                    cos_b.push_index(i);
                     const auto [v_src, abs_c] = derive_coeff(i);
                     const bool is_follower = (w.foll >> tz) & 1u;
                     emit(mono_pop, i, abs_c, v_src, is_follower);

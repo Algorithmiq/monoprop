@@ -17,14 +17,17 @@
 #include <algorithm>
 #include <array>
 #include <complex>
+#include <iterator>
 #include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <vector>
 
 #include "ShardedTestSupport.h"
 #include "monoprop/MonomialPropagator.h"
+#include "monoprop/detail/evolution/CosineRecompute.h"
 #include "monoprop/detail/mpi/MPICompat.h"
 
 using namespace monoprop;
@@ -318,6 +321,60 @@ BOOST_AUTO_TEST_CASE(blockwise_truncation_is_shard_count_invariant) {
                     BOOST_TEST(g1[i] == g3[i], boost::test_tools::tolerance(1e-12));
                 }
             }
+        }
+    }
+}
+
+// A layer's recomputed cosine set leaves out exactly the rows retired before its block began: they are read by
+// nothing after their own block. Rows retired at the end of the layer's own block stay in it. The circuit runs the
+// gates twice, one block per pass: a single block over them retires rows (one_block_over_everything_is_exact).
+BOOST_AUTO_TEST_CASE(cosine_fold_drops_only_rows_retired_by_earlier_blocks) {
+    std::vector<VecZ> monos = kBlockMonos;
+    monos.insert(monos.end(), kBlockMonos.begin(), kBlockMonos.end());
+    VecZ mapping = kBlockMapping;
+    VecD coeffs = kBlockCoeffs;
+    VecZ blocks(kBlockMonos.size(), 0);
+    for (size_t i = 0; i < kBlockMonos.size(); ++i) {
+        mapping.push_back(kBlockMapping[i] + kBlockParams.size());
+        coeffs.push_back(kBlockCoeffs[i]);
+        blocks.push_back(1);
+    }
+    for (const auto schrodinger_cutoff : kPictures) {
+        BOOST_TEST_CONTEXT("schrodinger_cutoff " << schrodinger_cutoff.value_or(0)) {
+            auto sim = make_block_sim(2, 1, schrodinger_cutoff);
+            sim.build_graph(monos, mapping, coeffs, std::nullopt, std::nullopt, std::nullopt, blocks);
+            const auto &op = sim.mp_op();
+            const auto retired = op.retired_words();
+            const auto is_retired = [&](size_t r) {
+                return r / 64 < retired.size() && ((retired[r / 64] >> (r % 64)) & 1U) != 0;
+            };
+            BOOST_TEST_REQUIRE(op.retired_count() > 0u);
+            size_t dropped = 0;
+            size_t kept_own_block = 0;
+            for (size_t i = 0; i < sim.graph_layers(); ++i) {
+                const auto layer = sim.graph().get_layer_traversal(i);
+                const auto all = detail::full_cos_mask<kBlockModes>(op.inverted_index(), layer, Basis::Majorana);
+                const auto live =
+                    detail::full_cos_mask<kBlockModes>(op.inverted_index(), layer, Basis::Majorana, retired);
+                VecZ all_rows;
+                VecZ live_rows;
+                for (const auto &[base, bits] : all.blocks) {
+                    detail::for_each_cos_index(base, bits, [&](size_t r) { all_rows.push_back(r); });
+                }
+                for (const auto &[base, bits] : live.blocks) {
+                    detail::for_each_cos_index(base, bits, [&](size_t r) { live_rows.push_back(r); });
+                }
+                VecZ expected;
+                std::ranges::copy_if(all_rows, std::back_inserter(expected), [&](size_t r) {
+                    return !is_retired(r) || r >= layer.retired_floor();
+                });
+                BOOST_TEST(live_rows == expected, boost::test_tools::per_element());
+                dropped += all_rows.size() - live_rows.size();
+                kept_own_block += static_cast<size_t>(std::ranges::count_if(live_rows, is_retired));
+            }
+            // The circuit exercises both sides of the floor.
+            BOOST_TEST(dropped > 0u);
+            BOOST_TEST(kept_own_block > 0u);
         }
     }
 }

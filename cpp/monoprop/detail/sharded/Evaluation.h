@@ -598,7 +598,11 @@ auto prepare_retained(parallel::Options options, Shards<NumModes> &shards, const
             const MPGraph &live = shards[t]->graph;
             if (context.pare_threshold.has_value()) {
                 const auto full_cos_of_layer = [&](size_t i, CosMask &out) {
-                    full_cos_mask_into<NumModes>(inverted_index, live.get_layer_traversal(i), context.basis, out);
+                    full_cos_mask_into<NumModes>(inverted_index,
+                                                 live.get_layer_traversal(i),
+                                                 context.basis,
+                                                 out,
+                                                 op.retired_words());
                 };
                 const auto keep = context.schrodinger ? indices_above(coeffs, *context.pare_threshold)
                                                       : state.indices_above(*context.pare_threshold);
@@ -613,8 +617,11 @@ auto prepare_retained(parallel::Options options, Shards<NumModes> &shards, const
             else {
                 graph = std::shared_ptr<const MPGraph>(std::shared_ptr<const void>{}, &live);
             }
-            callbacks[t] =
-                make_cos_callbacks<NumModes>(inverted_index, graph->replay_view(), context.basis, parallel::serial);
+            callbacks[t] = make_cos_callbacks<NumModes>(inverted_index,
+                                                        graph->replay_view(),
+                                                        context.basis,
+                                                        parallel::serial,
+                                                        &op.retired_words_);
             slots[t].emplace(
                 RetainedShard{.state = std::move(state), .op = std::move(coeffs), .graph = std::move(graph)});
         }));
