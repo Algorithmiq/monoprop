@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "monoprop/detail/evolution/LayerReplay.h"
+#include "monoprop/detail/evolution/RowFrameSweep.h"
 #include "monoprop/detail/mpi/OperationFailure.h"
 
 namespace monoprop::detail::sharded {
@@ -126,6 +127,11 @@ struct OwnerFrame {
     PublishedPair published;                // read by partners
     double accumulated = 0.0;               // reverse: the raw accumulation (before ×sec) between begin and finish
     bool self_pre = false;                  // reverse: whether the self pass reads the snapshotted entry op
+    std::optional<frames::FrameSweep> forward_frames; // the forward sweep's row-frame edges over the owner's graph
+    std::optional<frames::FrameSweep> reverse_frames; // gradient only: the reverse pass's
+    frames::FrameCheckpoints saved;                   // gradient only: the row frames the forward pass left
+    VecD out;                                         // a forward pass against build time: its result, final numbering
+    VecD state_in; // gradient only: the reverse pass's state input, when it injects frames
 };
 
 auto owner_frame() -> OwnerFrame & {
@@ -264,6 +270,14 @@ struct EvaluationRun {
         const EvalRequest &request = requests[t];
         if (!plan.empty) {
             f.op = request.op;
+            // The owner's graph carries its own shard's row frames.
+            const auto &sweep = f.forward_frames.emplace(request.graph, false);
+            f.reverse_frames.emplace(request.graph, true);
+            f.saved.clear();
+            if (sweep.active()) {
+                f.op.resize(sweep.width(request.op.size()), 0.0);
+                f.out.assign(sweep.with_build_time() ? 0 : request.op.size(), 0.0);
+            }
             if (gradient) {
                 request.state.scatter_into(f.state);
                 replay::reset_records(f.records, plan.layers);
@@ -288,7 +302,16 @@ struct EvaluationRun {
         const CosCallbacks &cos = callbacks[s];
         if (step < plan.layers) {
             if (gradient) {
-                replay::record_pre_layer(f.records, plan.wanted, request.graph, cos.indices, step, f.op);
+                const frames::Edge edge = f.forward_frames ? f.forward_frames->edge(step) : frames::Edge{};
+                const bool with_time = !f.forward_frames || f.forward_frames->with_build_time();
+                replay::record_pre_layer(f.records,
+                                         plan.wanted,
+                                         request.graph,
+                                         cos.indices,
+                                         step,
+                                         f.op,
+                                         edge,
+                                         with_time);
                 if (step + 1 == plan.layers) {
                     replay::close_records(f.records, plan.layers);
                 }
@@ -377,14 +400,53 @@ struct EvaluationRun {
         (*gradients)[t][param_ind] += replay::layer_derivative_from_raw(trig, f.accumulated, ep);
     }
 
+    // Forward edge p (0 <= p <= L), before forward step p: the owner's op crosses its row frames' edges.
+    auto forward_edge(size_t t, size_t p) -> void {
+        OwnerFrame &f = *frames[t];
+        const EvalRequest &request = requests[t];
+        const auto &sweep = *f.forward_frames;
+        if (!sweep.active()) {
+            return;
+        }
+        const bool with_time = sweep.with_build_time();
+        frames::cross_edge(f.op, sweep.edge(p), with_time, request.op, f.out, gradient ? &f.saved : nullptr);
+        if (p == plan.layers && !with_time) {
+            frames::finish_sweep(f.op, sweep, request.op.size(), f.out);
+        }
+    }
+
+    // Reverse edge j (0 <= j < L), before reverse step j: op and state cross the frame edges the forward pass did.
+    auto reverse_edge(size_t t, size_t j) -> void {
+        OwnerFrame &f = *frames[t];
+        const auto &forward = *f.forward_frames;
+        if (!forward.active()) {
+            return;
+        }
+        frames::cross_reverse_edge(f.op,
+                                   f.state,
+                                   f.reverse_frames->edge(j),
+                                   forward.with_build_time(),
+                                   f.state_in,
+                                   f.saved);
+    }
+
     auto contribution(size_t t) -> void {
         const EvalRequest &request = requests[t];
         if (plan.empty) {
             (*contributions)[t] = request.state.dot(request.op);
             return;
         }
-        const OwnerFrame &f = *frames[t];
-        (*contributions)[t] = gradient ? inner_product(f.state, f.op) : request.state.dot(f.op);
+        OwnerFrame &f = *frames[t];
+        const auto &sweep = *f.forward_frames;
+        // Against build time, the forward pass's working op ends in the first frame's numbering; `out` is its result.
+        const VecD &evolved = sweep.active() && !sweep.with_build_time() ? f.out : f.op;
+        (*contributions)[t] = gradient ? inner_product(f.state, evolved) : request.state.dot(evolved);
+        if (gradient && sweep.active()) {
+            if (!sweep.with_build_time()) {
+                f.state_in = f.state;
+            }
+            f.state.resize(sweep.width(f.state.size()), 0.0);
+        }
     }
 
     // The whole sequence of one worker: frame, then phase p = finish(p - 1), contribution at p = L, begin(p).
@@ -397,8 +459,14 @@ struct EvaluationRun {
                 if (p > 0) {
                     finish(t, p - 1);
                 }
+                if (!plan.empty && p <= plan.layers) {
+                    forward_edge(t, p);
+                }
                 if (p == plan.layers) {
                     contribution(t);
+                }
+                if (p >= plan.layers && p < plan.steps) {
+                    reverse_edge(t, p - plan.layers);
                 }
                 if (p < plan.steps) {
                     begin(t, p);
@@ -440,6 +508,8 @@ auto forward_steps(TeamFailure &failure,
         ForwardReplayOwner &owner = job.owners[s];
         forward_scale(*owner.coeffs, step, job.params[step], owner.callbacks->scale);
     };
+    // The owner's row frames; owner-local, so their edges need no checkpoint of their own.
+    const frames::FrameSweep sweep(*job.owners[t].graph, false);
     for (size_t p = 0; p <= steps; ++p) {
         const bool ok = phase(failure, t, [&] {
             ForwardReplayOwner &own = job.owners[t];
@@ -454,6 +524,21 @@ auto forward_steps(TeamFailure &failure,
                                flat,
                                own.scratch,
                                board);
+            }
+            if (sweep.active()) {
+                const VecD &in = *own.input;
+                const bool with_time = sweep.with_build_time();
+                if (p == 0) {
+                    own.coeffs->resize(sweep.width(in.size()), 0.0);
+                    own.ejected.assign(with_time ? 0 : in.size(), 0.0);
+                }
+                frames::cross_edge(*own.coeffs, sweep.edge(p), with_time, in, own.ejected);
+                if (p == steps) {
+                    frames::finish_sweep(*own.coeffs, sweep, in.size(), own.ejected);
+                    if (!with_time) {
+                        *own.coeffs = std::move(own.ejected);
+                    }
+                }
             }
             if (p < steps) {
                 forward_publish(*own.coeffs,
@@ -493,6 +578,9 @@ auto check_replay_job(const ForwardReplayJob &job) -> void {
     for (const ForwardReplayOwner &owner : job.owners) {
         if (owner.coeffs == nullptr || owner.graph == nullptr || owner.callbacks == nullptr) {
             throw std::logic_error("sharded replay: an owner entry was not filled");
+        }
+        if (owner.input == nullptr && frames::FrameSweep(*owner.graph, false).active()) {
+            throw std::logic_error("sharded replay: a window with row frames needs its input");
         }
         if (owner.graph->layers() != job.params.size()) {
             throw std::invalid_argument(std::format("sharded replay: a window has {} layers for {} angles",
@@ -691,6 +779,7 @@ auto replay_shards(std::span<const ReplayRequest> requests,
     for (size_t t = 0; t < threads; ++t) {
         job.owners[t].graph = &requests[t].graph;
         job.owners[t].callbacks = &callbacks[t];
+        job.owners[t].input = &requests[t].coeffs;
     }
     // Slot t is filled by owner t in its frame phase, so its storage is first touched there.
     ReplayOutcome outcome{.error = {}, .coeffs = std::vector<VecD>(threads)};
