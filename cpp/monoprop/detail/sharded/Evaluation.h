@@ -342,8 +342,12 @@ struct ForwardReplayOwner {
     VecD *coeffs = nullptr;                  //!< The owner's coefficients, evolved in place.
     const MPGraphView *graph = nullptr;      //!< The replay window; must outlive the replay.
     const CosCallbacks *callbacks = nullptr; //!< Its `scale` is the cosine pass.
-    ForwardScratch scratch;                  //!< Private.
-    PublishedPair published;                 //!< Read by partners.
+    //! What `*coeffs` held before the replay, unchanged through it: row frames start their rows from it. Needed
+    //! when the window has row frames (RowFrameSweep.h); `*coeffs` comes in and goes out in the final numbering.
+    const VecD *input = nullptr;
+    VecD ejected;            //!< Private: the result of a window replayed against build time.
+    ForwardScratch scratch;  //!< Private.
+    PublishedPair published; //!< Read by partners.
 };
 
 /*!
@@ -598,11 +602,7 @@ auto prepare_retained(parallel::Options options, Shards<NumModes> &shards, const
             const MPGraph &live = shards[t]->graph;
             if (context.pare_threshold.has_value()) {
                 const auto full_cos_of_layer = [&](size_t i, CosMask &out) {
-                    full_cos_mask_into<NumModes>(inverted_index,
-                                                 live.get_layer_traversal(i),
-                                                 context.basis,
-                                                 out,
-                                                 op.retired_words());
+                    full_cos_mask_into<NumModes>(inverted_index, live.get_layer_traversal(i), context.basis, out);
                 };
                 const auto keep = context.schrodinger ? indices_above(coeffs, *context.pare_threshold)
                                                       : state.indices_above(*context.pare_threshold);
@@ -617,11 +617,8 @@ auto prepare_retained(parallel::Options options, Shards<NumModes> &shards, const
             else {
                 graph = std::shared_ptr<const MPGraph>(std::shared_ptr<const void>{}, &live);
             }
-            callbacks[t] = make_cos_callbacks<NumModes>(inverted_index,
-                                                        graph->replay_view(),
-                                                        context.basis,
-                                                        parallel::serial,
-                                                        &op.retired_words_);
+            callbacks[t] =
+                make_cos_callbacks<NumModes>(inverted_index, graph->replay_view(), context.basis, parallel::serial);
             slots[t].emplace(
                 RetainedShard{.state = std::move(state), .op = std::move(coeffs), .graph = std::move(graph)});
         }));

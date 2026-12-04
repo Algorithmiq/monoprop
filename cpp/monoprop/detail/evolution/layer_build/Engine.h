@@ -927,23 +927,16 @@ auto scan_gate(MPOperator<NumModes> &local_op,
 }
 
 /*!
- * \brief Stamp a finished layer's recompute metadata: its generator words, the post-insertion store size and the
- * store size when its truncation block began.
+ * \brief Stamp a finished layer's recompute metadata: its generator words and the post-insertion store size.
  *
  * scaled_count is the store size after this layer's inserts, not the pre-layer source boundary: the fold truncated
- * to it, less the rows retired below `block_start`, reproduces the scan's cosine set bit-for-bit with no stored
- * bitmap. Every row retired so far lies below `block_start`, as rows are retired only at a block's end. Fused mode
- * has no LayerCore.
+ * to it reproduces the "all anticommuting" cos bit-for-bit with no stored bitmap. Fused mode has no LayerCore.
  */
 template <size_t NumModes>
-auto stamp_layer_metadata(LayerCore &storage,
-                          const Monomial<NumModes> &gen,
-                          const MPOperator<NumModes> &local_op,
-                          size_t block_start) -> void {
-    assert(local_op.retired_words().size() <= (block_start + 63) / 64);
+auto stamp_layer_metadata(LayerCore &storage, const Monomial<NumModes> &gen, const MPOperator<NumModes> &local_op)
+    -> void {
     storage.generator_words.assign(gen.data(), gen.data() + mpi_detail::kWords<NumModes>);
     storage.scaled_count = static_cast<uint64_t>(local_op.store->size());
-    storage.retired_floor = static_cast<uint64_t>(block_start);
 }
 
 } // namespace monoprop::detail

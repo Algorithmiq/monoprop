@@ -36,9 +36,10 @@ public:
 struct GraphMemoryBreakdown final {
     size_t layer_descriptor_bytes = 0;
     size_t layer_storage_object_bytes = 0;
-    size_t cos_data_bytes = 0;
+    size_t cos_data_bytes = 0; // stored cosine sets: pared layers' and compacted frames' own-rows parts
     size_t cross_rank_bytes = 0;
     size_t exchange_layout_bytes = 0;
+    size_t row_frame_bytes = 0; // the row frames' survivor lists
 
     // Diagnostics, outside total_bytes(): counts, or a subset of a byte field, not additions to it.
     size_t slot_record_bytes = 0;
@@ -49,7 +50,7 @@ struct GraphMemoryBreakdown final {
 
     auto total_bytes() const -> size_t {
         return layer_descriptor_bytes + layer_storage_object_bytes + cos_data_bytes + cross_rank_bytes
-               + exchange_layout_bytes;
+               + exchange_layout_bytes + row_frame_bytes;
     }
 
     // Lets a sharded propagator aggregate its per-shard graph breakdowns.
@@ -59,6 +60,7 @@ struct GraphMemoryBreakdown final {
         cos_data_bytes += o.cos_data_bytes;
         cross_rank_bytes += o.cross_rank_bytes;
         exchange_layout_bytes += o.exchange_layout_bytes;
+        row_frame_bytes += o.row_frame_bytes;
         slot_record_bytes += o.slot_record_bytes;
         layer_cores += o.layer_cores;
         slot_records += o.slot_records;
@@ -68,17 +70,22 @@ struct GraphMemoryBreakdown final {
     }
 };
 
-// `reverse` traverses the window newest-first (Schrödinger replay order). Non-owning — the layer vector
-// must outlive the view.
+// `reverse` traverses the stored window from its back. `build_order` says whether that traversal visits the layers in
+// the order they were built, which replay needs at row-frame edges (RowFrameSweep.h); MPGraph derives it from its
+// storage order. Non-owning — the layer vector must outlive the view.
 class MPGraphView {
 public:
-    MPGraphView(const std::vector<Layer> &layers, size_t base, size_t count, bool reverse)
+    MPGraphView(const std::vector<Layer> &layers, size_t base, size_t count, bool reverse, bool build_order = true)
         : layers_(&layers),
           base_(base),
           count_(count),
-          reverse_(reverse) {}
+          reverse_(reverse),
+          build_order_(build_order) {}
 
     auto layers() const -> size_t { return count_; }
+
+    // Whether layer i + 1 was built after layer i.
+    auto build_order() const -> bool { return build_order_; }
 
     auto get_layer(size_t layer_idx) const -> const Layer & { return (*layers_)[checked_layer_offset(layer_idx)]; }
 
@@ -97,6 +104,7 @@ private:
     size_t base_ = 0;
     size_t count_ = 0;
     bool reverse_ = false;
+    bool build_order_ = true;
 };
 
 } // namespace monoprop

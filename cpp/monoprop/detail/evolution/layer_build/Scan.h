@@ -502,88 +502,64 @@ auto fused_find_and_collect_range(const MPOperator<NumModes> &op,
                                 && (fused_scale_coeffs != nullptr || coeffs.size() >= ham.size());
     // Bound once: each access to the thread_local `nz` would otherwise go through the TLS lookup.
     const std::span<const EvenParityNzWord> nz_words(nz);
-    /* Retired rows (blockwise truncation) neither emit nor join the cosine set: every row retired so far
-     * was retired at an earlier block's end, below this layer's retired_floor, where the replay fold drops
-     * it too (dead_fold_bits()). Rows past the mask's end are live. kMasked = false is the unchanged loop
-     * for an operator that never retired a row. */
-    const std::span<const uint64_t> retired = op.retired_words();
-    auto emit_pass = [&]<bool kMasked>() {
-        for (size_t kw = 0; kw < nz_words.size(); ++kw) {
-            const auto &w = nz_words[kw];
-            uint64_t live = w.overlap;
-            if constexpr (kMasked) {
-                if (const size_t wi = w.base / 64; wi < retired.size()) {
-                    live &= ~retired[wi];
-                }
-            }
-            if (prefetch_ahead && kw + kPrefetchWords < nz_words.size()) {
-                const auto &ahead = nz_words[kw + kPrefetchWords];
-                for (uint64_t m = ahead.overlap; m; m &= m - 1) {
-                    const size_t i = ahead.base + static_cast<size_t>(std::countr_zero(m));
-                    ham.prefetch_row(i);
-                    __builtin_prefetch(&prefetch_coeffs[i]);
-                }
-            }
-            if (word_aligned_cos && fused_scale_coeffs != nullptr) {
-                // Fused cos sweep: scaling in place here is what replaces building a cosine set.
-                for (uint64_t m = live; m; m &= m - 1) {
-                    const size_t tz = static_cast<size_t>(std::countr_zero(m));
-                    const size_t i = w.base + tz;
-                    const double v_src = fused_scale_coeffs[i];
-                    fused_scale_coeffs[i] = v_src * fused_scale_cos;
-                    const double abs_c = std::abs(v_src);
-                    if (cut_st.is_below_sin(abs_c)) {
-                        continue;
-                    }
-                    const size_t mono_pop = op.store->popcount(i);
-                    const bool is_follower = (w.foll >> tz) & 1u;
-                    emit(mono_pop, i, abs_c, v_src, is_follower);
-                }
-            }
-            else if (word_aligned_cos) {
-                // No orbital gate: record the whole word in the cosine set, then per bit apply the atol
-                // gate before the popcount row read — deferring popcount saves random packed-row loads.
-                cos_b.push_word(w.base, live);
-                for (uint64_t m = live; m; m &= m - 1) {
-                    const size_t tz = static_cast<size_t>(std::countr_zero(m));
-                    const size_t i = w.base + tz;
-                    const auto [v_src, abs_c] = derive_coeff(i);
-                    if (cut_st.is_below_sin(abs_c)) {
-                        continue;
-                    }
-                    const size_t mono_pop = op.store->popcount(i);
-                    const bool is_follower = (w.foll >> tz) & 1u;
-                    emit(mono_pop, i, abs_c, v_src, is_follower);
-                }
-            }
-            else {
-                // Orbital gate active: it needs mono_pop, and the per-index cosine push covers only
-                // orbital-passing terms, so the popcount row read must precede both.
-                for (uint64_t m = w.overlap; m; m &= m - 1) {
-                    const size_t tz = static_cast<size_t>(std::countr_zero(m));
-                    const size_t i = w.base + tz;
-                    const size_t mono_pop = op.store->popcount(i);
-                    if (mono_pop > static_cast<size_t>(*only_rotate_len_k)) {
-                        continue;
-                    }
-                    if constexpr (kMasked) {
-                        if (((live >> tz) & 1u) == 0) {
-                            continue;
-                        }
-                    }
-                    cos_b.push_index(i);
-                    const auto [v_src, abs_c] = derive_coeff(i);
-                    const bool is_follower = (w.foll >> tz) & 1u;
-                    emit(mono_pop, i, abs_c, v_src, is_follower);
-                }
+    for (size_t kw = 0; kw < nz_words.size(); ++kw) {
+        const auto &w = nz_words[kw];
+        if (prefetch_ahead && kw + kPrefetchWords < nz_words.size()) {
+            const auto &ahead = nz_words[kw + kPrefetchWords];
+            for (uint64_t m = ahead.overlap; m; m &= m - 1) {
+                const size_t i = ahead.base + static_cast<size_t>(std::countr_zero(m));
+                ham.prefetch_row(i);
+                __builtin_prefetch(&prefetch_coeffs[i]);
             }
         }
-    };
-    if (retired.empty()) {
-        emit_pass.template operator()<false>();
-    }
-    else {
-        emit_pass.template operator()<true>();
+        if (word_aligned_cos && fused_scale_coeffs != nullptr) {
+            // Fused cos sweep: scaling in place here is what replaces building a cosine set.
+            for (uint64_t m = w.overlap; m; m &= m - 1) {
+                const size_t tz = static_cast<size_t>(std::countr_zero(m));
+                const size_t i = w.base + tz;
+                const double v_src = fused_scale_coeffs[i];
+                fused_scale_coeffs[i] = v_src * fused_scale_cos;
+                const double abs_c = std::abs(v_src);
+                if (cut_st.is_below_sin(abs_c)) {
+                    continue;
+                }
+                const size_t mono_pop = op.store->popcount(i);
+                const bool is_follower = (w.foll >> tz) & 1u;
+                emit(mono_pop, i, abs_c, v_src, is_follower);
+            }
+        }
+        else if (word_aligned_cos) {
+            // No orbital gate: record the whole word in the cosine set, then per bit apply the atol
+            // gate before the popcount row read — deferring popcount saves random packed-row loads.
+            cos_b.push_word(w.base, w.overlap);
+            for (uint64_t m = w.overlap; m; m &= m - 1) {
+                const size_t tz = static_cast<size_t>(std::countr_zero(m));
+                const size_t i = w.base + tz;
+                const auto [v_src, abs_c] = derive_coeff(i);
+                if (cut_st.is_below_sin(abs_c)) {
+                    continue;
+                }
+                const size_t mono_pop = op.store->popcount(i);
+                const bool is_follower = (w.foll >> tz) & 1u;
+                emit(mono_pop, i, abs_c, v_src, is_follower);
+            }
+        }
+        else {
+            // Orbital gate active: it needs mono_pop, and the per-index cosine push covers only
+            // orbital-passing terms, so the popcount row read must precede both.
+            for (uint64_t m = w.overlap; m; m &= m - 1) {
+                const size_t tz = static_cast<size_t>(std::countr_zero(m));
+                const size_t i = w.base + tz;
+                const size_t mono_pop = op.store->popcount(i);
+                if (mono_pop > static_cast<size_t>(*only_rotate_len_k)) {
+                    continue;
+                }
+                cos_b.push_index(i);
+                const auto [v_src, abs_c] = derive_coeff(i);
+                const bool is_follower = (w.foll >> tz) & 1u;
+                emit(mono_pop, i, abs_c, v_src, is_follower);
+            }
+        }
     }
     res.cos_blocks.push_back(cos_b.finish());
     return res;

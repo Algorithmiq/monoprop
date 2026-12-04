@@ -25,16 +25,23 @@
 namespace monoprop {
 
 // A layer replays one of two ways, by whether it carries a stored cosine list (pruned_cos_):
-//   recompute (nullopt)   — cosine rebuilt from the generator's inverted-index columns at replay.
+//   recompute (nullopt)   — cosine rebuilt from the generator's inverted-index columns at replay: the fold over
+//                           [0, fold_limit()), then, in a compacted frame, the stored own-rows part (own_cos_).
 //   pruned    (has value) — cosine pre-filtered to a backward-reachable subset, stored explicitly; an
 //                           empty stored list is still pruned (replay as nothing, do not recompute).
-// Cores are shared and immutable: they hold no eval-time cache.
+// Cores are shared and immutable: they hold no eval-time cache. A layer's row frame (RowFrame) and own-rows part are
+// attached when its frame closes, after the core is built.
 
 // Cross-rank data is always read verbatim; only the cosine set is ever filtered.
 struct LayerTraversal final {
-    explicit LayerTraversal(const LayerCore &core, const CosMask *pruned_cos = nullptr)
+    explicit LayerTraversal(const LayerCore &core,
+                            const CosMask *pruned_cos = nullptr,
+                            const RowFrame *frame = nullptr,
+                            const CosMask *own_cos = nullptr)
         : core_(&core),
-          pruned_cos_(pruned_cos) {}
+          pruned_cos_(pruned_cos),
+          frame_(frame),
+          own_cos_(own_cos) {}
 
     // Reports 0 for recompute layers (no stored cosine); check has_stored_cos() first, or a normally-built
     // graph — every layer of which recomputes — looks like it has no cosine indices at all.
@@ -47,7 +54,17 @@ struct LayerTraversal final {
     auto stored_cos() const -> const CosMask * { return pruned_cos_; }
 
     auto scaled_count() const -> uint64_t { return core_->scaled_count; }
-    auto retired_floor() const -> uint64_t { return core_->retired_floor; }
+
+    // The layer's row frame, or nullptr for a layer built before its shard first compacted.
+    auto frame() const -> const RowFrame * { return frame_; }
+
+    // In a compacted frame: the cosine set's rows of the frame itself, [frame()->floor, scaled_count()), in the
+    // frame's numbering, frozen when the frame closed; nullptr otherwise.
+    auto own_cos() const -> const CosMask * { return own_cos_; }
+
+    // The bound the inverted-index fold is truncated to: the frame floor when own_cos() holds the rows above it (the
+    // index no longer has them), else scaled_count().
+    auto fold_limit() const -> uint64_t { return own_cos_ != nullptr ? frame_->floor : core_->scaled_count; }
     auto generator_words() const -> const std::vector<uint64_t> & { return core_->generator_words; }
 
     auto cross_rank_rank_count() const -> size_t { return core_->cross_rank.rank_count(); }
@@ -113,6 +130,8 @@ struct LayerTraversal final {
 private:
     const LayerCore *core_;
     const CosMask *pruned_cos_;
+    const RowFrame *frame_;
+    const CosMask *own_cos_;
 };
 
 struct Layer final {
@@ -126,12 +145,45 @@ struct Layer final {
     auto core() const -> const LayerCore & { return *core_; }
     auto shared_core() const -> std::shared_ptr<const LayerCore> { return core_; }
     auto pruned_cos() const -> const CosMask * { return pruned_cos_ ? &*pruned_cos_ : nullptr; }
+    auto frame() const -> const RowFrame * { return frame_.get(); }
+    auto own_cos() const -> const CosMask * { return own_cos_.get(); }
 
-    auto traversal() const -> LayerTraversal { return LayerTraversal(core(), pruned_cos()); }
+    auto traversal() const -> LayerTraversal {
+        return LayerTraversal(core(), pruned_cos(), frame_.get(), own_cos_.get());
+    }
+
+    // Attach the layer's row frame when it closes, with the own-rows cosine part of a compacted frame (else null).
+    auto set_frame(std::shared_ptr<const RowFrame> frame, std::shared_ptr<const CosMask> own_cos) -> void {
+        frame_ = std::move(frame);
+        own_cos_ = std::move(own_cos);
+    }
+
+    // This layer on another core (same frame, own-rows part and stored set).
+    auto with_core(std::shared_ptr<const LayerCore> core) const -> Layer {
+        Layer out = *this;
+        out.core_ = std::move(core);
+        return out;
+    }
+
+    // This layer replaying the stored set `pruned_cos` instead of its fold (same core and frame).
+    auto with_pruned_cos(CosMask pruned_cos) const -> Layer {
+        Layer out = *this;
+        out.pruned_cos_ = std::move(pruned_cos);
+        return out;
+    }
+
+    // This layer replaying its fold again (same core and frame).
+    auto unpruned() const -> Layer {
+        Layer out = *this;
+        out.pruned_cos_.reset();
+        return out;
+    }
 
 private:
     std::shared_ptr<const LayerCore> core_;
     std::optional<CosMask> pruned_cos_;
+    std::shared_ptr<const RowFrame> frame_;
+    std::shared_ptr<const CosMask> own_cos_;
 };
 
 } // namespace monoprop

@@ -180,13 +180,13 @@ auto MonomialPropagator<NumModes>::graph_data_of_(const MPGraph &graph,
         }
         else if (const auto &gw = traversal.generator_words(); !gw.empty()) {
             const auto gen = detail::generator_from_words<NumModes>(gw);
-            auto p = detail::make_fold_cache<NumModes>(op.inverted_index(),
-                                                       gen,
-                                                       traversal.scaled_count(),
-                                                       basis,
-                                                       op.retired_words(),
-                                                       traversal.retired_floor());
+            auto p = detail::make_fold_cache<NumModes>(op.inverted_index(), gen, traversal.fold_limit(), basis);
             cos_inds = detail::fold_to_indices<NumModes>(p);
+            if (const CosMask *own = traversal.own_cos(); own != nullptr) {
+                for (const auto &[base, bits] : own->blocks) {
+                    detail::for_each_cos_index(base, bits, [&](size_t idx) { cos_inds.push_back(idx); });
+                }
+            }
         }
         layers.emplace_back(std::move(cos_inds), std::move(local_cyc_data), std::move(b_data), std::move(d_data));
     }
@@ -209,13 +209,10 @@ auto MonomialPropagator<NumModes>::cos_index_count_of_(const MPGraph &graph,
         }
         else if (const auto &gw = traversal.generator_words(); !gw.empty()) {
             const auto gen = detail::generator_from_words<NumModes>(gw);
-            const auto fold = detail::make_fold_cache<NumModes>(op.inverted_index(),
-                                                                gen,
-                                                                traversal.scaled_count(),
-                                                                basis,
-                                                                op.retired_words(),
-                                                                traversal.retired_floor());
-            cos_total = detail::fold_popcount<NumModes>(fold);
+            const auto fold =
+                detail::make_fold_cache<NumModes>(op.inverted_index(), gen, traversal.fold_limit(), basis);
+            const CosMask *own = traversal.own_cos();
+            cos_total = detail::fold_popcount<NumModes>(fold) + (own != nullptr ? own->total_count : 0);
         }
         const size_t endpoints = traversal.total_rotation_endpoints();
         total += (cos_total > endpoints) ? (cos_total - endpoints) : 0;

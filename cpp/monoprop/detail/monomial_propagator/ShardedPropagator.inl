@@ -339,8 +339,7 @@ auto MonomialPropagator<NumModes>::replay_(const VecD &mapped_params, Request &&
         callbacks.push_back(detail::make_cos_callbacks<NumModes>(shards_[shard]->op.inverted_index(),
                                                                  requests.back().graph,
                                                                  basis_,
-                                                                 detail::parallel::serial,
-                                                                 &shards_[shard]->op.retired_words_));
+                                                                 detail::parallel::serial));
     }
     auto outcome = detail::sharded::replay_shards(requests, mapped_params, callbacks, parallel_, world_, rounds_.get());
     if (outcome.error) {
@@ -532,12 +531,7 @@ auto MonomialPropagator<NumModes>::set_parameter_mapping(const VecZ &parameter_m
                 auto &target = graph.get_layer(layer);
                 auto new_core = std::make_shared<LayerCore>(target.core());
                 new_core->param_index = new_param_index;
-                if (const CosMask *pruned = target.pruned_cos()) {
-                    target = Layer(std::move(new_core), *pruned);
-                }
-                else {
-                    target = Layer(std::move(new_core));
-                }
+                target = target.with_core(std::move(new_core));
             }
         });
     });

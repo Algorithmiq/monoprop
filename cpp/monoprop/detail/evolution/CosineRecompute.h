@@ -18,11 +18,12 @@
 // bitmap. A layer's cos = the terms anticommuting with its generator G = the per-word XOR-fold of G's
 // inverted-index columns, with the odd-|G| row_parity(|M|) correction, truncated to the first
 // `scaled_count` indices (the term count after that layer's own inserts, which anticommute with G too).
-// Rows retired by blockwise truncation stay in the index, but the fold drops those below the layer's
-// retired_floor: they were retired at an earlier block's end, so no later expectation value, gradient or
-// sine reads them, and scaling them would cost one multiply per later layer in every replay. Their
-// coefficients stay frozen at their block-end values, which the reverse pass, skipping them too, reads
-// back unchanged. Rows retired at the layer's own block's end lie at or above retired_floor and stay.
+// In a compacted row frame (RowFrame) the index no longer holds the frame's own rows, so the fold stops at the
+// frame floor (LayerTraversal::fold_limit()) and the layer's stored own-rows part (own_cos()), frozen when the frame
+// closed, follows it: every index of the fold lies below the floor and every stored one at or above it, so the two
+// in turn visit the set in ascending order, as the one fold over the uncompacted store did.
+// Rows retired by blockwise truncation stay in the index and so in the fold: they are cos-scaled with no
+// effect, as nothing reads them again.
 
 #include <algorithm>
 #include <array>
@@ -72,33 +73,14 @@ struct FoldMask {
     size_t mask_words = 0; // min(inverted index words, ceil(scaled_count/64))
     size_t last_word = 0;
     uint64_t last_mask = ~uint64_t{0};
-    uint64_t retired_floor = 0; // LayerCore::retired_floor: retired rows below it are left out
 };
-
-/*!
- * \brief The bits of fold word `wi` that name rows retired below `retired_floor`, which the fold leaves out.
- * \param retired       The operator's retired mask (MPOperator::retired_words()); rows past its end are live.
- * \param retired_floor The layer's LayerCore::retired_floor.
- * \param wi            The fold word.
- */
-[[gnu::always_inline]] inline auto dead_fold_bits(std::span<const uint64_t> retired, uint64_t retired_floor, size_t wi)
-    -> uint64_t {
-    const uint64_t lo = uint64_t{wi} * 64;
-    if (wi >= retired.size() || lo >= retired_floor) {
-        return 0;
-    }
-    const uint64_t below = retired_floor - lo >= 64 ? ~uint64_t{0} : (uint64_t{1} << (retired_floor - lo)) - 1;
-    return retired[wi] & below;
-}
 
 template <size_t NumModes>
 inline auto make_fold_mask(const InvertedIndex<NumModes> &sc,
                            const Monomial<NumModes> &gen,
                            uint64_t scaled_count,
-                           Basis basis = Basis::Majorana,
-                           uint64_t retired_floor = 0) -> FoldMask {
+                           Basis basis = Basis::Majorana) -> FoldMask {
     FoldMask s;
-    s.retired_floor = retired_floor;
     // Pauli folds J(G) and never needs the odd-|G| parity correction (see Scan.h); Majorana applies it
     // when |G| is odd. Truncation bounds are basis-independent.
     s.g_odd = algebra_fold_needs_odd_correction<NumModes>(basis, gen);
@@ -118,7 +100,6 @@ struct FoldCache {
     // Safe to hold here (unlike in FoldMask): every FoldCache is built and consumed within one call,
     // with no operator growth in between.
     const uint64_t *row_parity = nullptr;
-    std::span<const uint64_t> retired; // the operator's retired mask, for FoldMask::retired_floor
 };
 
 // The odd-|G| row-parity words for a fold, or nullptr when the correction does not apply.
@@ -131,13 +112,10 @@ template <size_t NumModes>
 auto make_fold_cache(const InvertedIndex<NumModes> &sc,
                      const Monomial<NumModes> &gen,
                      uint64_t scaled_count,
-                     Basis basis,
-                     std::span<const uint64_t> retired = {},
-                     uint64_t retired_floor = 0) -> FoldCache<NumModes> {
+                     Basis basis) -> FoldCache<NumModes> {
     FoldCache<NumModes> p;
-    p.fold = make_fold_mask<NumModes>(sc, gen, scaled_count, basis, retired_floor);
+    p.fold = make_fold_mask<NumModes>(sc, gen, scaled_count, basis);
     p.row_parity = fold_row_parity<NumModes>(sc, p.fold);
-    p.retired = retired;
     // generator_words stores the real G; re-derive the fold generator (J(G) for Pauli) as the scan did.
     const auto fold_gen = algebra_fold_generator<NumModes>(basis, gen);
     const auto gen_columns = build_even_parity_generator_columns<NumModes>(fold_gen);
@@ -170,8 +148,7 @@ auto make_fold_cache(const InvertedIndex<NumModes> &sc,
 
 template <size_t NumModes>
 [[gnu::always_inline]] inline auto fold_word(const FoldCache<NumModes> &p, size_t wi) -> uint64_t {
-    return apply_fold_mask(p.combined[wi], wi, p.fold, p.row_parity)
-           & ~dead_fold_bits(p.retired, p.fold.retired_floor, wi);
+    return apply_fold_mask(p.combined[wi], wi, p.fold, p.row_parity);
 }
 
 // Visit each set bit of `bits` ascending, calling op(base + bit).
@@ -197,36 +174,29 @@ template <size_t NumModes>
 auto make_lazy_fold(const InvertedIndex<NumModes> &sc,
                     const Monomial<NumModes> &gen,
                     uint64_t scaled_count,
-                    Basis basis,
-                    uint64_t retired_floor = 0) -> LazyFold<NumModes> {
+                    Basis basis) -> LazyFold<NumModes> {
     LazyFold<NumModes> r;
-    r.fold = make_fold_mask<NumModes>(sc, gen, scaled_count, basis, retired_floor);
+    r.fold = make_fold_mask<NumModes>(sc, gen, scaled_count, basis);
     const auto fold_gen = algebra_fold_generator<NumModes>(basis, gen);
     const auto columns = build_even_parity_generator_columns<NumModes>(fold_gen);
     r.columns.assign(columns.indices.begin(), columns.indices.begin() + columns.count);
     return r;
 }
 
-// A layer's cosine fold words, ascending, via the build scan's fold kernel, less the retired rows below its floor.
+// A layer's cosine fold words, ascending, via the build scan's fold kernel.
 template <size_t NumModes, typename WordOp>
 [[gnu::always_inline]] inline auto for_each_lazy_fold_word(const InvertedIndex<NumModes> &sc,
                                                            const LazyFold<NumModes> &r,
-                                                           std::span<const uint64_t> retired,
                                                            WordOp &&on_word) -> void {
-    for_each_fold_word<NumModes>(
-        sc,
-        {r.columns.data(), r.columns.size()},
-        0,
-        r.fold.mask_words,
-        r.fold.last_word,
-        r.fold.last_mask,
-        fold_row_parity<NumModes>(sc, r.fold),
-        [&](size_t wi, uint64_t bits) {
-            if (const uint64_t live = bits & ~dead_fold_bits(retired, r.fold.retired_floor, wi); live != 0) {
-                on_word(wi, live);
-            }
-        },
-        [](size_t, size_t) {});
+    for_each_fold_word<NumModes>(sc,
+                                 {r.columns.data(), r.columns.size()},
+                                 0,
+                                 r.fold.mask_words,
+                                 r.fold.last_word,
+                                 r.fold.last_mask,
+                                 fold_row_parity<NumModes>(sc, r.fold),
+                                 on_word,
+                                 [](size_t, size_t) {});
 }
 
 /*
@@ -234,8 +204,7 @@ template <size_t NumModes, typename WordOp>
  * the per-call kernels. A fold of one block takes the direct word sweep: the posting choice pays only across many
  * words, and for_each_fold_word()'s setup (cursors, a lower_bound per column, posting counts) dominated a small fold
  * (T = 1 tiny energies took 40 % longer per call). Both give the same words. `row_parity` is fold_row_parity(),
- * fetched by the caller; the fold block is the executing thread's own. Retired rows below the layer's floor are left
- * out (dead_fold_bits()).
+ * fetched by the caller; the fold block is the executing thread's own.
  */
 template <size_t NumModes, typename WordOp>
 inline auto for_each_cos_fold_word(const InvertedIndex<NumModes> &sc,
@@ -243,19 +212,15 @@ inline auto for_each_cos_fold_word(const InvertedIndex<NumModes> &sc,
                                    size_t wlo,
                                    size_t whi,
                                    const uint64_t *row_parity,
-                                   std::span<const uint64_t> retired,
                                    WordOp &&on_word) -> void {
     const std::span<const size_t> columns{r.columns.data(), r.columns.size()};
-    const auto live_word = [&](size_t wi, uint64_t bits) {
-        if (const uint64_t live = bits & ~dead_fold_bits(retired, r.fold.retired_floor, wi); live != 0) {
-            on_word(wi, live);
-        }
-    };
     if (r.fold.mask_words <= kColumnBlockWords) {
         uint64_t *const blk = column_block_scratch().data();
         combine_columns_block<NumModes>(sc, columns, blk, wlo, whi);
         for (size_t wi = wlo; wi < whi; ++wi) {
-            live_word(wi, apply_fold_mask(blk[wi - wlo], wi, r.fold, row_parity));
+            if (const uint64_t bits = apply_fold_mask(blk[wi - wlo], wi, r.fold, row_parity); bits != 0) {
+                on_word(wi, bits);
+            }
         }
         return;
     }
@@ -266,28 +231,24 @@ inline auto for_each_cos_fold_word(const InvertedIndex<NumModes> &sc,
                                  r.fold.last_word,
                                  r.fold.last_mask,
                                  row_parity,
-                                 live_word,
+                                 on_word,
                                  [](size_t, size_t) {});
 }
 
-// Append a layer's cosine-set indices to `out`, ascending. `retired` is the operator's retired mask.
+// Append a layer's cosine-set indices to `out`, ascending.
 template <size_t NumModes>
-auto cos_indices_lazy(const InvertedIndex<NumModes> &sc,
-                      const LazyFold<NumModes> &r,
-                      std::vector<TermIndex> &out,
-                      std::span<const uint64_t> retired = {}) -> void {
-    for_each_lazy_fold_word<NumModes>(sc, r, retired, [&out](size_t wi, uint64_t bits) {
+auto cos_indices_lazy(const InvertedIndex<NumModes> &sc, const LazyFold<NumModes> &r, std::vector<TermIndex> &out)
+    -> void {
+    for_each_lazy_fold_word<NumModes>(sc, r, [&out](size_t wi, uint64_t bits) {
         for_each_cos_index(wi * 64, bits, [&out](size_t i) { out.push_back(static_cast<TermIndex>(i)); });
     });
 }
 
 // The number of indices cos_indices_lazy() appends: the same fold, popcounted.
 template <size_t NumModes>
-auto cos_count_lazy(const InvertedIndex<NumModes> &sc,
-                    const LazyFold<NumModes> &r,
-                    std::span<const uint64_t> retired = {}) -> size_t {
+auto cos_count_lazy(const InvertedIndex<NumModes> &sc, const LazyFold<NumModes> &r) -> size_t {
     size_t count = 0;
-    for_each_lazy_fold_word<NumModes>(sc, r, retired, [&count](size_t /*wi*/, uint64_t bits) {
+    for_each_lazy_fold_word<NumModes>(sc, r, [&count](size_t /*wi*/, uint64_t bits) {
         count += static_cast<size_t>(std::popcount(bits));
     });
     return count;
@@ -310,15 +271,13 @@ inline auto cos_indices_mask(const CosMask &cos, std::vector<TermIndex> &out) ->
  * \param coeff    Coefficients, covering at least `r.fold.mask_words * 64` rows or the index rows.
  * \param cos_val  The factor.
  * \param options  Thread budget.
- * \param retired  The operator's retired mask (MPOperator::retired_words()); must not change during the call.
  */
 template <size_t NumModes>
 auto scale_cos_lazy(const InvertedIndex<NumModes> &sc,
                     const LazyFold<NumModes> &r,
                     double *coeff,
                     double cos_val,
-                    parallel::Options options = {},
-                    std::span<const uint64_t> retired = {}) -> void {
+                    parallel::Options options = {}) -> void {
     const size_t mask_words = r.fold.mask_words;
     // Fetched here, on the caller, for this call only: row_parity_words() builds its cache lazily, so it must
     // never run in a worker, and the pointer moves whenever the index grows.
@@ -327,24 +286,23 @@ auto scale_cos_lazy(const InvertedIndex<NumModes> &sc,
     parallel::for_blocks(ranges, options, [&](size_t range) {
         const size_t bb = range * kColumnBlockWords;
         const size_t be = std::min(bb + kColumnBlockWords, mask_words);
-        for_each_cos_fold_word<NumModes>(sc, r, bb, be, row_parity, retired, [&](size_t wi, uint64_t bits) {
+        for_each_cos_fold_word<NumModes>(sc, r, bb, be, row_parity, [&](size_t wi, uint64_t bits) {
             for_each_cos_index(wi * 64, bits, [&](size_t i) { coeff[i] *= cos_val; });
         });
     });
 }
 
-// Sums in ascending index order. `retired` is the operator's retired mask.
+// Sums in ascending index order.
 template <size_t NumModes>
 auto accumulate_cos_lazy(const InvertedIndex<NumModes> &sc,
                          const LazyFold<NumModes> &r,
                          double *state,
                          double *ham,
                          double cos_val,
-                         double sec_val,
-                         std::span<const uint64_t> retired = {}) -> double {
+                         double sec_val) -> double {
     double loc = 0.0;
     const uint64_t *const row_parity = fold_row_parity<NumModes>(sc, r.fold);
-    for_each_cos_fold_word<NumModes>(sc, r, 0, r.fold.mask_words, row_parity, retired, [&](size_t wi, uint64_t bits) {
+    for_each_cos_fold_word<NumModes>(sc, r, 0, r.fold.mask_words, row_parity, [&](size_t wi, uint64_t bits) {
         for_each_cos_index(wi * 64, bits, [&](size_t i) {
             loc += state[i] * ham[i];
             ham[i] *= sec_val;
@@ -376,10 +334,17 @@ inline auto scale_cos_mask(double *coeff, const CosMask &cos, double cos_val, pa
         }
     });
 }
-inline auto accumulate_cos_mask(double *state, double *ham, const CosMask &cos, double cos_val, double sec_val)
-    -> double {
+/*!
+ * \brief Add `state[i] * ham[i]` over a stored mask to `loc` in ascending index order, then scale ham by `sec_val` and
+ * state by `cos_val` there; returns the sum. A compacted frame's own-rows part continues its fold's sum through `loc`.
+ */
+inline auto accumulate_cos_mask(double *state,
+                                double *ham,
+                                const CosMask &cos,
+                                double cos_val,
+                                double sec_val,
+                                double loc = 0.0) -> double {
     const size_t n = cos.blocks.size();
-    double loc = 0.0;
     for (size_t k = 0; k < n; ++k) {
         const auto [base, bits] = cos.blocks[k];
         for_each_cos_index(base, bits, [&](size_t i) {
@@ -431,6 +396,19 @@ inline auto fold_to_indices(const FoldCache<NumModes> &p) -> VecZ {
 }
 
 /*!
+ * \brief Append `tail`, whose indices all exceed those of `head`, to `head`. A word both hold is merged into one block.
+ */
+inline auto append_cos_mask(CosMask &head, const CosMask &tail) -> void {
+    auto it = tail.blocks.begin();
+    if (it != tail.blocks.end() && !head.blocks.empty() && head.blocks.back().first == it->first) {
+        head.blocks.back().second |= it->second;
+        ++it;
+    }
+    head.blocks.insert(head.blocks.end(), it, tail.blocks.end());
+    head.total_count += tail.total_count;
+}
+
+/*!
  * \brief A layer's full cosine set (see full_cos_mask()) folded into `out`, replacing its contents and reusing its
  * capacity: a caller that folds layer after layer into one buffer allocates it once instead of once per layer.
  */
@@ -438,37 +416,77 @@ template <size_t NumModes>
 auto full_cos_mask_into(const InvertedIndex<NumModes> &inverted_index,
                         const LayerTraversal &layer,
                         Basis basis,
-                        CosMask &out,
-                        std::span<const uint64_t> retired = {}) -> void {
+                        CosMask &out) -> void {
     const auto gen = generator_from_words<NumModes>(layer.generator_words());
-    const auto combined =
-        make_fold_cache<NumModes>(inverted_index, gen, layer.scaled_count(), basis, retired, layer.retired_floor());
+    const auto combined = make_fold_cache<NumModes>(inverted_index, gen, layer.fold_limit(), basis);
     fold_to_cos_mask_into<NumModes>(combined, out);
+    if (const CosMask *own = layer.own_cos(); own != nullptr) {
+        append_cos_mask(out, *own);
+    }
 }
 
 /*!
  * \brief A layer's full cosine set, folded from `inverted_index` and materialized as a mask; the paring input.
  * \param inverted_index The index of the store the layer's rows belong to.
- * \param layer          The layer; its generator words, scaled_count and retired_floor select the fold.
+ * \param layer          The layer; its generator words, fold_limit() and own-rows part select the set.
  * \param basis          The coefficient encoding.
- * \param retired        The store's retired mask (MPOperator::retired_words()).
  */
 template <size_t NumModes>
-auto full_cos_mask(const InvertedIndex<NumModes> &inverted_index,
-                   const LayerTraversal &layer,
-                   Basis basis,
-                   std::span<const uint64_t> retired = {}) -> CosMask {
+auto full_cos_mask(const InvertedIndex<NumModes> &inverted_index, const LayerTraversal &layer, Basis basis) -> CosMask {
     CosMask mask;
-    full_cos_mask_into<NumModes>(inverted_index, layer, basis, mask, retired);
+    full_cos_mask_into<NumModes>(inverted_index, layer, basis, mask);
     return mask;
+}
+
+/*!
+ * \brief The part of a layer's cosine set at or above `floor`, in the store's current numbering: what a compacted frame
+ * stores (LayerTraversal::own_cos()) before compaction removes the rows from the index. Allocated at its exact size.
+ * \param inverted_index The index, still holding the layer's rows.
+ * \param layer          The layer, not yet framed: its fold runs to scaled_count().
+ * \param basis          The coefficient encoding.
+ * \param floor          The frame floor.
+ */
+template <size_t NumModes>
+auto own_rows_cos_mask(const InvertedIndex<NumModes> &inverted_index,
+                       const LayerTraversal &layer,
+                       Basis basis,
+                       uint64_t floor) -> CosMask {
+    const auto gen = generator_from_words<NumModes>(layer.generator_words());
+    const FoldMask fold = make_fold_mask<NumModes>(inverted_index, gen, layer.scaled_count(), basis);
+    const size_t wlo = static_cast<size_t>(floor / 64);
+    if (wlo >= fold.mask_words) {
+        return {};
+    }
+    const auto fold_gen = algebra_fold_generator<NumModes>(basis, gen);
+    const auto gen_columns = build_even_parity_generator_columns<NumModes>(fold_gen);
+    std::vector<uint64_t> words(fold.mask_words - wlo); // combine_columns_block zero-fills
+    combine_columns_block<NumModes>(inverted_index,
+                                    {gen_columns.indices.data(), gen_columns.count},
+                                    words.data(),
+                                    wlo,
+                                    fold.mask_words);
+    const uint64_t *const row_parity = fold_row_parity<NumModes>(inverted_index, fold);
+    const uint64_t below_floor = (floor % 64 == 0) ? 0 : (uint64_t{1} << (floor % 64)) - 1;
+    CosineWordBuilder builder;
+    for (size_t wi = wlo; wi < fold.mask_words; ++wi) {
+        uint64_t bits = apply_fold_mask(words[wi - wlo], wi, fold, row_parity);
+        if (wi == wlo) {
+            bits &= ~below_floor;
+        }
+        builder.push_word(wi * 64, bits);
+    }
+    CosMask out = builder.finish();
+    out.blocks.shrink_to_fit();
+    return out;
 }
 
 /*!
  * \brief Per-layer cosine callbacks replaying `graph` against `inverted_index`.
  *
  * A pared layer replays its stored mask (an empty stored mask replays nothing); every other layer recomputes its
- * fold from the index. The scaling closure captures `options` for its kernels. The closures keep raw pointers into the
- * index and into the layers' stored masks, so they must outlive neither the index nor the graph owning those layers.
+ * fold from the index, then, in a compacted frame, its stored own-rows part. The scaling closure captures `options`
+ * for its kernels. The closures keep raw pointers into the index and into the layers' stored masks, so they must
+ * outlive neither the index nor the graph owning those layers.
  * Row parity words are fetched inside each call, never cached, since they move whenever the store grows. The result is
  * marked CosCallbacks::owner_parallel: the closures touch only this index, these layers and thread-local scratch.
  *
@@ -476,18 +494,16 @@ auto full_cos_mask(const InvertedIndex<NumModes> &inverted_index,
  * \param graph          The replay window; its layers must outlive the callbacks.
  * \param basis          The coefficient encoding (Pauli folds the generator's J image).
  * \param options        The kernels' thread budget; serial by default.
- * \param retired        The store's retired mask (MPOperator::retired_words_), read at each call, as it grows with
- *                       later retirements; must outlive the callbacks. Null keeps every retired row in the folds.
  */
 template <size_t NumModes>
 auto make_cos_callbacks(const InvertedIndex<NumModes> &inverted_index,
                         const MPGraphView &graph,
                         Basis basis = Basis::Majorana,
-                        parallel::Options options = {},
-                        const std::vector<uint64_t> *retired = nullptr) -> CosCallbacks {
+                        parallel::Options options = {}) -> CosCallbacks {
     struct LayerCos {
         LazyFold<NumModes> recipe{};       // used iff filtered is null
         const CosMask *filtered = nullptr; // points into a pruned layer's stored cos
+        const CosMask *own = nullptr;      // a compacted frame's own-rows part, after the fold
     };
     auto cache = std::make_shared<std::vector<LayerCos>>();
     cache->reserve(graph.layers());
@@ -497,44 +513,50 @@ auto make_cos_callbacks(const InvertedIndex<NumModes> &inverted_index,
         if (entry.filtered == nullptr) {
             const auto t = layer.traversal();
             const auto gen = generator_from_words<NumModes>(t.generator_words());
-            entry.recipe = make_lazy_fold<NumModes>(inverted_index, gen, t.scaled_count(), basis, t.retired_floor());
+            entry.recipe = make_lazy_fold<NumModes>(inverted_index, gen, t.fold_limit(), basis);
+            entry.own = t.own_cos();
         }
         cache->push_back(std::move(entry));
     }
 
     const auto *sc = &inverted_index;
-    // Fetched per call, like the row parity: the mask reallocates whenever a later block retires rows.
-    const auto retired_of = [retired]() -> std::span<const uint64_t> {
-        return retired != nullptr ? std::span<const uint64_t>(*retired) : std::span<const uint64_t>{};
-    };
-    LayerCosScale cos_scale = [cache, sc, options, retired_of](size_t i, double *c, double v) {
+    LayerCosScale cos_scale = [cache, sc, options](size_t i, double *c, double v) {
         const auto &e = (*cache)[i];
         if (e.filtered != nullptr) {
             scale_cos_mask(c, *e.filtered, v, options);
+            return;
         }
-        else {
-            scale_cos_lazy<NumModes>(*sc, e.recipe, c, v, options, retired_of());
+        scale_cos_lazy<NumModes>(*sc, e.recipe, c, v, options);
+        if (e.own != nullptr) {
+            scale_cos_mask(c, *e.own, v, options);
         }
     };
-    LayerCosAccumulate cos_acc = [cache, sc, retired_of](size_t i, double *s, double *h, double v, double sec) {
+    LayerCosAccumulate cos_acc = [cache, sc](size_t i, double *s, double *h, double v, double sec) {
         const auto &e = (*cache)[i];
         if (e.filtered != nullptr) {
             return accumulate_cos_mask(s, h, *e.filtered, v, sec);
         }
-        return accumulate_cos_lazy<NumModes>(*sc, e.recipe, s, h, v, sec, retired_of());
+        const double folded = accumulate_cos_lazy<NumModes>(*sc, e.recipe, s, h, v, sec);
+        return e.own != nullptr ? accumulate_cos_mask(s, h, *e.own, v, sec, folded) : folded;
     };
-    LayerCosIndices cos_inds = [cache, sc, retired_of](size_t i, std::vector<TermIndex> &out) {
+    LayerCosIndices cos_inds = [cache, sc](size_t i, std::vector<TermIndex> &out) {
         const auto &e = (*cache)[i];
         if (e.filtered != nullptr) {
             cos_indices_mask(*e.filtered, out);
             return;
         }
-        cos_indices_lazy<NumModes>(*sc, e.recipe, out, retired_of());
+        cos_indices_lazy<NumModes>(*sc, e.recipe, out);
+        if (e.own != nullptr) {
+            cos_indices_mask(*e.own, out);
+        }
     };
-    LayerCosCount cos_count = [cache, sc, retired_of](size_t i) -> size_t {
+    LayerCosCount cos_count = [cache, sc](size_t i) -> size_t {
         const auto &e = (*cache)[i];
         // A stored mask keeps its set-bit count.
-        return e.filtered != nullptr ? e.filtered->total_count : cos_count_lazy<NumModes>(*sc, e.recipe, retired_of());
+        if (e.filtered != nullptr) {
+            return e.filtered->total_count;
+        }
+        return cos_count_lazy<NumModes>(*sc, e.recipe) + (e.own != nullptr ? e.own->total_count : 0);
     };
     return {.scale = std::move(cos_scale),
             .accumulate = std::move(cos_acc),
