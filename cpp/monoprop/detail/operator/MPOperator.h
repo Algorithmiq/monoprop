@@ -42,6 +42,24 @@
 
 // Forward-declared to break an include cycle with algebra/Algebra.h.
 namespace monoprop {
+
+/*! @brief Moves the row values of a compacted RowFrame: `v[floor + k] = v[survivors[k]]`, then drops the tail.
+ *
+ *  `v` is indexed by row, and rows past its end are implicitly zero, so it may stop anywhere; `survivors` is
+ *  ascending within [floor, ...).
+ */
+template <typename T>
+auto compact_row_values(std::vector<T> &v, size_t floor, std::span<const TermIndex> survivors) -> void {
+    if (v.size() <= floor) {
+        return;
+    }
+    size_t k = 0;
+    for (; k < survivors.size() && survivors[k] < v.size(); ++k) {
+        v[floor + k] = v[survivors[k]];
+    }
+    v.resize(floor + k);
+}
+
 template <size_t NumModes, typename Rows>
 auto fully_paired_rows_from(size_t first, const Rows &op) -> VecZ;
 

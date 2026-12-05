@@ -34,7 +34,7 @@ namespace monoprop::detail {
 // bit for an even generator; odd generators add a per-row parity(|M|) correction, so both parities are
 // served. Columns are stored in two tiers, bit-identical to all-dense: dense (density ≥
 // 1/kPromoteDensityInv) full-height uint64 vectors; sparse an ascending set-row list scatter-expanded at
-// scan time. Promotion is one-way (the operator is append-only).
+// scan time. Promotion is one-way: truncate() keeps a dense column dense.
 template <size_t NumModes>
 struct InvertedIndex {
     static constexpr size_t kNumColumns = Monomial<NumModes>::size();
@@ -191,6 +191,37 @@ struct InvertedIndex {
                 }
             }
         }
+    }
+
+    // Drop rows [n, rows()), the inverse of appending them; append_rows(op, n, k) then indexes new rows from n.
+    auto truncate(size_t n) -> void {
+        if (n >= row_count) {
+            return;
+        }
+        const size_t kept_words = (n + 63) / 64;
+        const uint64_t tail_mask = (n % 64 == 0) ? ~uint64_t{0} : (uint64_t{1} << (n % 64)) - 1;
+        const auto clip = [kept_words, tail_mask](std::vector<uint64_t> &words) {
+            if (words.size() > kept_words) {
+                words.resize(kept_words);
+            }
+            if (!words.empty() && words.size() == kept_words) {
+                words.back() &= tail_mask;
+            }
+        };
+        for (auto &col : cols) {
+            if (col.is_dense) {
+                clip(col.words);
+            }
+            else {
+                const auto first_dropped =
+                    std::ranges::lower_bound(col.set_rows, n, {}, [](TermIndex r) { return static_cast<size_t>(r); });
+                col.set_rows.erase(first_dropped, col.set_rows.end());
+            }
+        }
+        if (!row_parity_.empty()) {
+            clip(row_parity_);
+        }
+        row_count = n;
     }
 
     auto memory_bytes() const -> size_t {

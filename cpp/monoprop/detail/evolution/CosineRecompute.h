@@ -385,6 +385,19 @@ inline auto fold_to_indices(const FoldCache<NumModes> &p) -> VecZ {
 }
 
 /*!
+ * \brief Append `tail`, whose indices all exceed those of `head`, to `head`. A word both hold is merged into one block.
+ */
+inline auto append_cos_mask(CosMask &head, const CosMask &tail) -> void {
+    auto it = tail.blocks.begin();
+    if (it != tail.blocks.end() && !head.blocks.empty() && head.blocks.back().first == it->first) {
+        head.blocks.back().second |= it->second;
+        ++it;
+    }
+    head.blocks.insert(head.blocks.end(), it, tail.blocks.end());
+    head.total_count += tail.total_count;
+}
+
+/*!
  * \brief A layer's full cosine set (see full_cos_mask()) folded into `out`, replacing its contents and reusing its
  * capacity: a caller that folds layer after layer into one buffer allocates it once instead of once per layer.
  */
@@ -409,6 +422,48 @@ auto full_cos_mask(const InvertedIndex<NumModes> &inverted_index, const LayerTra
     CosMask mask;
     full_cos_mask_into<NumModes>(inverted_index, layer, basis, mask);
     return mask;
+}
+
+/*!
+ * \brief The part of a layer's cosine set at or above `floor`, in the store's current numbering: what a compacted frame
+ * stores (LayerTraversal::own_cos()) before compaction removes the rows from the index. Allocated at its exact size.
+ * \param inverted_index The index, still holding the layer's rows.
+ * \param layer          The layer, not yet framed: its fold runs to scaled_count().
+ * \param basis          The coefficient encoding.
+ * \param floor          The frame floor.
+ */
+template <size_t NumModes>
+auto own_rows_cos_mask(const InvertedIndex<NumModes> &inverted_index,
+                       const LayerTraversal &layer,
+                       Basis basis,
+                       uint64_t floor) -> CosMask {
+    const auto gen = generator_from_words<NumModes>(layer.generator_words());
+    const FoldMask fold = make_fold_mask<NumModes>(inverted_index, gen, layer.scaled_count(), basis);
+    const size_t wlo = static_cast<size_t>(floor / 64);
+    if (wlo >= fold.mask_words) {
+        return {};
+    }
+    const auto fold_gen = algebra_fold_generator<NumModes>(basis, gen);
+    const auto gen_columns = build_even_parity_generator_columns<NumModes>(fold_gen);
+    std::vector<uint64_t> words(fold.mask_words - wlo); // combine_columns_block zero-fills
+    combine_columns_block<NumModes>(inverted_index,
+                                    {gen_columns.indices.data(), gen_columns.count},
+                                    words.data(),
+                                    wlo,
+                                    fold.mask_words);
+    const uint64_t *const row_parity = fold_row_parity<NumModes>(inverted_index, fold);
+    const uint64_t below_floor = (floor % 64 == 0) ? 0 : (uint64_t{1} << (floor % 64)) - 1;
+    CosineWordBuilder builder;
+    for (size_t wi = wlo; wi < fold.mask_words; ++wi) {
+        uint64_t bits = apply_fold_mask(words[wi - wlo], wi, fold, row_parity);
+        if (wi == wlo) {
+            bits &= ~below_floor;
+        }
+        builder.push_word(wi * 64, bits);
+    }
+    CosMask out = builder.finish();
+    out.blocks.shrink_to_fit();
+    return out;
 }
 
 /*!
