@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "monoprop/detail/evolution/RowFrameSweep.h"
 #include "monoprop/detail/graph_encoding/MPGraphEncodingStorage.h"
 #include "monoprop/detail/mpi/MPICompat.h"
 
@@ -99,7 +100,16 @@ auto pare_graph_owner(const MPGraph &graph,
     const size_t num_layers = graph.layers();
     const size_t my_rank = flat_owner;
 
-    std::vector<char> nodes_to_keep(local_index_count, 0);
+    /* The keep set is in the numbering of the layer being swept. The sweep runs against build time, so it enters each
+     * row frame at its end: compacted, that moves the marks of its kept rows back to the frame's rows (ungather), and
+     * the frame's retired rows, which no later layer can have read, start unmarked. */
+    size_t width = local_index_count;
+    for (size_t i = 0; i < num_layers; ++i) {
+        if (const RowFrame *frame = graph.get_layer(i).frame()) {
+            width = std::max(width, static_cast<size_t>(frame->end));
+        }
+    }
+    std::vector<char> nodes_to_keep(width, 0);
     for (auto idx : nonzero_inds) {
         if (idx < nodes_to_keep.size()) {
             nodes_to_keep[idx] = 1;
@@ -114,6 +124,7 @@ auto pare_graph_owner(const MPGraph &graph,
      */
     CosMask full;
     CosMask filtered;
+    const RowFrame *entered = nullptr;
 
     // Single backward sweep, entirely rank-local: every cross-rank endpoint is force-kept (see
     // mark_cross_rank_endpoints_kept), so nodes_to_keep stays consistent across ranks with no exchange.
@@ -122,17 +133,21 @@ auto pare_graph_owner(const MPGraph &graph,
         const size_t layer_idx = schrodinger ? iter : (num_layers - 1 - iter);
         const auto &layer = graph.get_layer(layer_idx);
         const auto lt = layer.traversal();
+        if (const RowFrame *frame = layer.frame(); frame != nullptr && frame != entered) {
+            frames::ungather<char>(nodes_to_keep, *frame);
+        }
+        entered = layer.frame();
 
         // Order is load-bearing for bit-exact pruning: endpoints kept before the cosine filter.
         mark_cross_rank_endpoints_kept(lt, my_rank, nodes_to_keep);
 
         full_cos_of_layer(layer_idx, full);
         if (filter_layer_cosine_data(full, nodes_to_keep, filtered)) {
-            layers[layer_idx] = Layer(layer.shared_core());
+            layers[layer_idx] = layer.unpruned();
         }
         else {
-            layers[layer_idx] = Layer(layer.shared_core(),
-                                      CosMask{.blocks = {filtered.blocks.begin(), filtered.blocks.end()},
+            layers[layer_idx] =
+                layer.with_pruned_cos(CosMask{.blocks = {filtered.blocks.begin(), filtered.blocks.end()},
                                               .total_count = filtered.total_count});
         }
     }

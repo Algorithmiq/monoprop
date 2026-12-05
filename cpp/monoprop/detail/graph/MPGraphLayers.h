@@ -158,6 +158,27 @@ struct Layer final {
         own_cos_ = std::move(own_cos);
     }
 
+    // This layer on another core (same frame, own-rows part and stored set).
+    auto with_core(std::shared_ptr<const LayerCore> core) const -> Layer {
+        Layer out = *this;
+        out.core_ = std::move(core);
+        return out;
+    }
+
+    // This layer replaying the stored set `pruned_cos` instead of its fold (same core and frame).
+    auto with_pruned_cos(CosMask pruned_cos) const -> Layer {
+        Layer out = *this;
+        out.pruned_cos_ = std::move(pruned_cos);
+        return out;
+    }
+
+    // This layer replaying its fold again (same core and frame).
+    auto unpruned() const -> Layer {
+        Layer out = *this;
+        out.pruned_cos_.reset();
+        return out;
+    }
+
 private:
     std::shared_ptr<const LayerCore> core_;
     std::optional<CosMask> pruned_cos_;
