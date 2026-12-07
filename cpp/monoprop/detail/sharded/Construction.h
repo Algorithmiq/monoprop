@@ -138,8 +138,8 @@
  * pointer vector and the physical rounds are allocated on the caller and outlive the team, so every buffer and request
  * stays alive through the join on failure.
  *
- * Opaque callbacks: a cutoff predicate that is not a typed built-in (CutoffEvaluator::parallel_safe()), including a
- * basis-change closure, is never called from two threads at once. The traversal then runs on the primary, shard by
+ * Opaque callbacks: a cutoff predicate that is not a typed built-in (CutoffEvaluator::parallel_safe(); the basis-change
+ * cutoff is typed) is never called from two threads at once. The traversal then runs on the primary, shard by
  * shard, in a phase every worker enters; the other owners wait at its checkpoint and resume with their own
  * resolution. This is an exclusive phase, not a smaller team: the shards and their owners are unchanged.
  *

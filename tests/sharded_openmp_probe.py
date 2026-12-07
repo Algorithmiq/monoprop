@@ -48,6 +48,7 @@ from monoprop import (  # noqa: E402
     PauliOperator,
     PauliPropagator,
     _core,
+    jordan_wigner_basis_change,
 )
 from monoprop.circuit import expand_monomials  # noqa: E402
 from tests.reference_data import deep_circuit, load_problem  # noqa: E402
@@ -90,7 +91,12 @@ class _Problem:
 
     def __init__(self, name: str, picture: str) -> None:
         self.schrodinger = picture == "schrodinger"
-        {"random_exact": self._random_exact, "pauli_deep": self._pauli_deep}[name]()
+        self.basis_change: list[list[int]] | None = None
+        {
+            "random_exact": self._random_exact,
+            "random_jw": self._random_jw,
+            "pauli_deep": self._pauli_deep,
+        }[name]()
         if self.schrodinger:
             self.kwargs["schrodinger_cutoff"] = self.kwargs["cutoff"]
 
@@ -103,6 +109,12 @@ class _Problem:
         self.state = list(problem.monomial_circuit.initial_state)
         self.num_modes = problem.n_modes
         self.kwargs: dict[str, Any] = {"cutoff": 2 * problem.n_modes}
+
+    def _random_jw(self) -> None:
+        # The Jordan-Wigner basis change with a cutoff that truncates, so the typed basis-change cutoff decides.
+        self._random_exact()
+        self.basis_change = jordan_wigner_basis_change(self.num_modes)
+        self.kwargs = {"cutoff": self.num_modes // 2}
 
     def _pauli_deep(self) -> None:
         # The deep-gradient regression family (tests/test_deep_circuit_gradient.py): repeated parameters and records.
@@ -121,7 +133,10 @@ class _Problem:
     def make(self, **overrides: Any) -> Any:  # noqa: ANN401
         kwargs = {**self.kwargs, **overrides}
         cls = PauliPropagator if self.basis == "pauli" else MajoranaPropagator
-        return cls(self.operator, self.state, comm=_COMM, **kwargs)
+        propagator = cls(self.operator, self.state, comm=_COMM, **kwargs)
+        if self.basis_change is not None:
+            propagator._simulator.basis_change = self.basis_change
+        return propagator
 
     def scaled_operator(self, factor: float) -> Any:  # noqa: ANN401
         terms = {k: v * factor for k, v in self.operator.terms.items()}
