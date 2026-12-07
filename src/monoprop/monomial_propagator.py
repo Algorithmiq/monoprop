@@ -699,7 +699,7 @@ class MonomialPropagator(ABC, Generic[T_op]):
     def evolved_operator_contains(self, terms: Iterable[OperatorTerm]) -> np.ndarray:
         """Return whether each of ``terms`` is a term of the evolved operator, in the order given.
 
-        True exactly for the terms
+        In a serial run, true exactly for the terms
         [evolved_operator][monoprop.monomial_propagator.MonomialPropagator.evolved_operator] with
         ``atol=0.0`` returns, at any parameters. With an MPI communicator that call returns only the
         terms the calling rank stores, while this one answers for the whole operator: true exactly

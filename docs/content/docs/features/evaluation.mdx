@@ -178,7 +178,7 @@ that is exactly zero at some parameters. To ask whether terms are carried at all
 carried = sim.evolved_operator_contains(terms)
 ```
 
-It returns a boolean NumPy array, true exactly for the terms
+It returns a boolean NumPy array. In a serial run it is true exactly for the terms
 [MajoranaPropagator.evolved_operator][majorana_propagator.MajoranaPropagator.evolved_operator] returns with
 `atol=0.0`. Unlike `evolved_operator` it takes no parameters and contracts nothing: each term costs one
 index lookup, however large the operator, so it suits checking a few terms of a large operator or state.
