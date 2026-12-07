@@ -701,16 +701,19 @@ class MonomialPropagator(ABC, Generic[T_op]):
 
         True exactly for the terms
         [evolved_operator][monoprop.monomial_propagator.MonomialPropagator.evolved_operator] with
-        ``atol=0.0`` returns, at any parameters. A term can be carried with a coefficient that is
-        exactly zero at some parameters, so a zero from [evolved_operator_coefficients][] does not
-        tell an absent term from a carried one; this does. It needs no parameters and contracts
-        nothing: one index lookup per term, independent of [size][], so it suits checking a few
-        terms of a large operator or state without enumerating it.
+        ``atol=0.0`` returns, at any parameters. With an MPI communicator that call returns only the
+        terms the calling rank stores, while this one answers for the whole operator: true exactly
+        for the union of the terms it returns across all ranks. A term can be carried with a
+        coefficient that is exactly zero at some parameters, so a zero from
+        [evolved_operator_coefficients][] does not tell an absent term from a carried one; this
+        does. It needs no parameters and contracts nothing: one index lookup per term, independent
+        of [size][], so it suits checking a few terms of a large operator or state without
+        enumerating it.
 
         In the Heisenberg picture the identity is the core term and is always carried; in the
         Schrodinger picture it is an ordinary term of the state. Terms must be canonical, as for
         [evolved_operator_coefficients][]. With an MPI communicator the call is collective, and
-        every rank returns the answer for the whole operator.
+        every rank returns the same answer.
 
         Args:
             terms: The operator terms to look up.
