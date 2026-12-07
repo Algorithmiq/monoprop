@@ -696,6 +696,36 @@ class MonomialPropagator(ABC, Generic[T_op]):
             dtype=complex,
         )
 
+    def evolved_operator_contains(self, terms: Iterable[OperatorTerm]) -> np.ndarray:
+        """Return whether each of ``terms`` is a term of the evolved operator, in the order given.
+
+        True exactly for the terms
+        [evolved_operator][monoprop.monomial_propagator.MonomialPropagator.evolved_operator] with
+        ``atol=0.0`` returns, at any parameters. A term can be carried with a coefficient that is
+        exactly zero at some parameters, so a zero from [evolved_operator_coefficients][] does not
+        tell an absent term from a carried one; this does. It needs no parameters and contracts
+        nothing: one index lookup per term, independent of [size][], so it suits checking a few
+        terms of a large operator or state without enumerating it.
+
+        In the Heisenberg picture the identity is the core term and is always carried; in the
+        Schrodinger picture it is an ordinary term of the state. Terms must be canonical, as for
+        [evolved_operator_coefficients][]. With an MPI communicator the call is collective, and
+        every rank returns the answer for the whole operator.
+
+        Args:
+            terms: The operator terms to look up.
+
+        Returns:
+            A boolean NumPy array, one entry per requested term, in the order requested.
+
+        Raises:
+            TypeError: If an operator term is of the wrong form for the front-end.
+            ValueError: If a term is not a canonical monomial.
+            RuntimeError: If a term index lies outside the propagator's own system.
+        """
+        slots = self._encode_terms(list(terms))
+        return np.asarray(self._simulator.evolved_operator_contains(slots), dtype=bool)
+
     def term_expectation_values(
         self,
         terms: Iterable[OperatorTerm],

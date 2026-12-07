@@ -167,6 +167,22 @@ This does **not** make the evolution faster. The graph contraction is identical
 and still the dominant cost; what disappears is the decode and dictionary build
 over every surviving term.
 
+## Checking which terms are carried
+
+A coefficient of zero does not mean a term is absent: a term the evolution carries can have a coefficient
+that is exactly zero at some parameters. To ask whether terms are carried at all, use
+[evolved_operator_contains][monoprop.monomial_propagator.MonomialPropagator.evolved_operator_contains].
+
+```python notest
+# Whether each term is carried, whatever its coefficient.
+carried = sim.evolved_operator_contains(terms)
+```
+
+It returns a boolean NumPy array, true exactly for the terms
+[MajoranaPropagator.evolved_operator][majorana_propagator.MajoranaPropagator.evolved_operator] returns with
+`atol=0.0`. Unlike that call it takes no parameters and contracts nothing: each term costs one index lookup,
+however large the operator, so it suits checking a few terms of a large operator or state.
+
 ## Per-term expectation values
 
 [term_expectation_values][monoprop.monomial_propagator.MonomialPropagator.term_expectation_values]

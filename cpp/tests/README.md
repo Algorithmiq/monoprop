@@ -137,10 +137,10 @@ name and cannot address suite-nested cases, tests use flat
 - **Simulator / operator lifecycle**: `simulator_copy_tests.cpp`,
   `update_initial_operator.cpp`, `ctor_validation_tests.cpp` (constructor guard
   rails + MPGraph bounds).
-- **Per-term coefficients and expectation values**: `evolved_operator_coefficients_tests.cpp` checks
-  `evolved_operator_coefficients()` against `evolved_operator_terms()`, and `term_expectation_values_tests.cpp`
-  checks `term_expectation_values()` against `expectation_value()`, at the launch's T; `sharded_env_t4` reruns
-  them with several shards per rank.
+- **Per-term coefficients, membership and expectation values**: `evolved_operator_coefficients_tests.cpp` checks
+  `evolved_operator_coefficients()` and `evolved_operator_contains_tests.cpp` checks `evolved_operator_contains()`
+  against `evolved_operator_terms()`, and `term_expectation_values_tests.cpp` checks `term_expectation_values()`
+  against `expectation_value()`, at the launch's T; `sharded_env_t4` reruns them with several shards per rank.
 - **Exchange layout preconditions**: `exchange_layout_precondition_tests.cpp`
   (the layout width check on an ordinary communicator; rank 0 alone runs it on the
   world communicator, so a check that communicated would hang).
