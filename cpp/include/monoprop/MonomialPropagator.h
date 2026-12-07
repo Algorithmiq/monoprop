@@ -83,7 +83,7 @@ public:
 /// A raw-layout accessor (mp_op(), indexing(), graph(), graph_data()) was called on a propagator whose rank holds more
 /// than one shard. The shard count is the thread budget T captured at construction, so the remedy is a launch with
 /// monoprop_NUM_THREADS=1; the shard-transparent accessors, evolved_operator_terms(),
-/// evolved_operator_coefficients() and term_expectation_values() work at every T.
+/// evolved_operator_coefficients(), evolved_operator_contains() and term_expectation_values() work at every T.
 class MultiShardUnsupported : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
@@ -366,6 +366,14 @@ public:
     auto evolved_operator_coefficients(const VecD &parameters, const std::vector<VecZ> &terms)
         -> std::vector<std::complex<double>>;
 
+    /// Whether each of `terms` is a term of the evolved operator (Heisenberg) or state (Schrodinger), in query
+    /// order: whether evolved_operator_terms() at atol = 0 returns it on some rank, at any parameters, so a term
+    /// whose coefficient is zero at the parameters of interest still counts. In Heisenberg the empty term is the
+    /// core term and always counts. Needs no parameters and never contracts: one index lookup per key,
+    /// independent of size(). Keys must be canonical. Collective, and the result is global: every rank returns
+    /// every key's answer.
+    auto evolved_operator_contains(const std::vector<VecZ> &terms) -> std::vector<bool>;
+
     /// The expectation value of each of `terms` under the truncated evolution, in query order. If `terms`
     /// are the initial operator's terms, expectation_value() is the sum of their coefficients times these
     /// values. All values come from one adjoint replay of the graph over every shard. Keys must be canonical.
@@ -520,6 +528,18 @@ private:
 
     /// Positions of `keys`, ascending, grouped by their owning shard of this rank (local_shard_()).
     auto route_to_local_shards_(const MonomialList<NumModes> &keys) const -> std::vector<VecZ>;
+
+    /// Where query keys sit in this rank's stores, and whether any rank holds them.
+    struct KeyLocations {
+        std::vector<VecZ> routed;              ///< route_to_local_shards_() of the keys.
+        std::vector<std::vector<size_t>> rows; ///< rows[shard][i]: the row of key routed[shard][i], or a miss.
+        VecD found;                            ///< 1 for a key some rank's store holds, else 0; global.
+    };
+
+    /// Look `keys` up in the stores of their owning shards. Reads only the frozen stores, so it never mutates.
+    /// Collective: the found flags are reduced over every rank, and a rank-local failure ahead of the reduction is
+    /// guarded so it cannot strand the peers in it.
+    auto locate_keys_(const MonomialList<NumModes> &keys) const -> KeyLocations;
 
     /// The construction seam's read-only rank-level configuration.
     auto construction_context_() const -> detail::sharded::ConstructionContext<NumModes>;

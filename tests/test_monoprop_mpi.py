@@ -23,6 +23,7 @@ COMM_WORLD. ``just test-py-mpi`` runs them in each configuration CI covers; by h
 from __future__ import annotations
 
 import os
+from itertools import combinations
 
 import numpy as np
 import pytest
@@ -236,6 +237,31 @@ def test_evolved_operator_coefficients_is_rank_local(lih_problem, comm_world):
         owned = sum(1 for t in local_terms if t)  # the identity is on every rank
         busiest = comm_world.allreduce(owned, op=MPI.MAX)
         assert busiest < len(terms)
+
+
+def test_evolved_operator_contains_is_global(lih_problem, comm_world):
+    """Every rank answers for every term, though each rank stores only the terms it owns."""
+    parameters = lih_problem.monomial_circuit.parameters
+
+    serial, serial_circuit = _majorana(lih_problem, None)
+    serial.build_graph(serial_circuit)
+    # Sorted so every rank queries the same terms in the same order; the last one is absent.
+    carried = serial.evolved_operator(parameters, atol=0.0).terms
+    terms = sorted(t for t in carried if t)
+    n_majoranas = 2 * lih_problem.n_modes
+    absent = next(
+        term
+        for weight in range(1, n_majoranas + 1)
+        for term in combinations(range(n_majoranas), weight)
+        if term not in carried
+    )
+    terms.append(absent)
+
+    world, world_circuit = _majorana(lih_problem, comm_world)
+    world.build_graph(world_circuit)
+    contained = world.evolved_operator_contains(terms)
+
+    np.testing.assert_array_equal(contained, [True] * (len(terms) - 1) + [False])
 
 
 @pytest.mark.mpi(min_size=4)

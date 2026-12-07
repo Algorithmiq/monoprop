@@ -277,6 +277,11 @@ auto bind_monomial_propagator(nb::module_ &mod) -> void {
             "terms"_a,
             "Coefficients of the given index terms, in query order; terms the operator does not carry are 0");
 
+    cls.def("evolved_operator_contains",
+            &MonomialPropagator<NumModes>::evolved_operator_contains,
+            "terms"_a,
+            "Whether the evolved operator carries each given index term, zero coefficients included, in query order");
+
     cls.def("term_expectation_values",
             &MonomialPropagator<NumModes>::term_expectation_values,
             "parameters"_a,
