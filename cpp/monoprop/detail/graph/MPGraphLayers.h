@@ -55,10 +55,7 @@ struct LayerTraversal final {
 
     auto scaled_count() const -> uint64_t { return core_->scaled_count; }
 
-    // The layer's row frame, or nullptr for a layer built before its shard first compacted.
-    auto frame() const -> const RowFrame * { return frame_; }
-
-    // In a compacted frame: the cosine set's rows of the frame itself, [frame()->floor, scaled_count()), in the
+    // In a compacted frame: the cosine set's rows of the frame itself, [frame floor, scaled_count()), in the
     // frame's numbering, frozen when the frame closed; nullptr otherwise.
     auto own_cos() const -> const CosMask * { return own_cos_; }
 

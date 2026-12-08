@@ -396,14 +396,11 @@ public:
      *  A row that is not in the lookup is left alone.
      */
     auto erase_row(size_t i) -> void {
-        const uint32_t h = fold_hash(row(i));
-        size_t hole = spread(h) & table_.mask;
-        while (table_.slots[hole].idx != static_cast<TermIndex>(i)) {
-            if (table_.slots[hole].idx == kEmptySlot) {
-                return;
-            }
-            hole = (hole + 1) & table_.mask;
+        const auto found = slot_of_row_(i);
+        if (!found) {
+            return;
         }
+        size_t hole = *found;
         table_.slots[hole] = Slot{};
         --table_.count;
         // An entry may fill the hole iff its home bucket is not cyclically inside (hole, s].
@@ -425,6 +422,7 @@ public:
      */
     auto compact_tail(size_t floor, std::span<const TermIndex> survivors) -> void {
         assert(floor + survivors.size() <= size_);
+        // Rows move first: a spilled source row still decodes through `overflow_`, untouched until they all have.
         for (size_t k = 0; k < survivors.size(); ++k) {
             const size_t from = survivors[k];
             const size_t to = floor + k;
@@ -432,24 +430,34 @@ public:
             if (from == to) {
                 continue;
             }
-            repoint_slot_(from, to);
+            if (const auto slot = slot_of_row_(from)) {
+                table_.slots[*slot].idx = static_cast<TermIndex>(to);
+            }
+            else {
+                assert(false && "compact_tail: a kept row is not in the lookup");
+            }
             std::copy_n(&rows_[from * stride_], stride_, &rows_[to * stride_]);
-            if (!overflow_.empty()) {
-                if (const auto it = overflow_.find(from); it != overflow_.end()) {
-                    const value_type spilled = it->second;
-                    overflow_[to] = spilled;
+        }
+        if (!overflow_.empty()) {
+            // Re-key the tail's spilled rows: a survivor's to its new row, a removed row's away.
+            std::vector<std::pair<size_t, value_type>> tail;
+            std::erase_if(overflow_, [floor, &tail](const auto &entry) {
+                if (entry.first < floor) {
+                    return false;
                 }
-                else {
-                    overflow_.erase(to);
+                tail.emplace_back(entry);
+                return true;
+            });
+            for (auto &[from, spilled] : tail) {
+                const auto it =
+                    std::ranges::lower_bound(survivors, from, {}, [](TermIndex r) { return static_cast<size_t>(r); });
+                if (it != survivors.end() && static_cast<size_t>(*it) == from) {
+                    overflow_.emplace(floor + static_cast<size_t>(it - survivors.begin()), std::move(spilled));
                 }
             }
         }
-        const size_t kept = floor + survivors.size();
-        if (!overflow_.empty()) {
-            std::erase_if(overflow_, [kept](const auto &entry) { return entry.first >= kept; });
-        }
-        size_ = kept;
-        rows_.resize(kept * stride_);
+        size_ = floor + survivors.size();
+        rows_.resize(size_ * stride_);
     }
 
     /*! @brief Number of rows reachable through the lookup; size() minus the erased rows. */
@@ -551,16 +559,16 @@ private:
     auto reserve_rows(size_t n) -> void { rows_.reserve(n * stride_); }
     auto reserve_index(size_t n) -> void { table_.rehash_to(slots_for_(n + 1)); }
 
-    // The lookup entry of row `from` names row `to` instead; row `from` must still hold its monomial.
-    auto repoint_slot_(size_t from, size_t to) -> void {
-        const uint32_t h = fold_hash(row(from));
+    // The lookup slot naming row `i`, searched along the probe chain of the monomial row `i` holds; nullopt when the
+    // row is not in the lookup.
+    auto slot_of_row_(size_t i) const -> std::optional<size_t> {
+        const uint32_t h = fold_hash(row(i));
         for (size_t s = spread(h) & table_.mask; table_.slots[s].idx != kEmptySlot; s = (s + 1) & table_.mask) {
-            if (table_.slots[s].idx == static_cast<TermIndex>(from)) {
-                table_.slots[s].idx = static_cast<TermIndex>(to);
-                return;
+            if (table_.slots[s].idx == static_cast<TermIndex>(i)) {
+                return s;
             }
         }
-        assert(false && "compact_tail: a kept row is not in the lookup");
+        return std::nullopt;
     }
 
     // Insert (idx, h) into the table with no duplicate probe — callers on this path insert provably distinct

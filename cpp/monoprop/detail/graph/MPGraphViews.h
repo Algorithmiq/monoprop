@@ -73,7 +73,7 @@ struct GraphMemoryBreakdown final {
 // storage order. Non-owning — the layer vector must outlive the view.
 class MPGraphView {
 public:
-    MPGraphView(const std::vector<Layer> &layers, size_t base, size_t count, bool reverse, bool build_order = true)
+    MPGraphView(const std::vector<Layer> &layers, size_t base, size_t count, bool reverse, bool build_order)
         : layers_(&layers),
           base_(base),
           count_(count),
@@ -102,7 +102,7 @@ private:
     size_t base_ = 0;
     size_t count_ = 0;
     bool reverse_ = false;
-    bool build_order_ = true;
+    bool build_order_ = false;
 };
 
 } // namespace monoprop
