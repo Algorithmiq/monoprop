@@ -16,6 +16,7 @@
 
 #include <cstddef>
 #include <format>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -36,6 +37,8 @@ private:
     bool schrodinger_;
     std::vector<Layer> layers_;
     size_t front_offset_ = 0;
+    bool newest_first_; ///< Storage order: a Schrödinger graph stores its newest layer first, every other graph (a
+                        ///< Heisenberg graph, or a slice) its oldest. Views derive their build order from it.
 
     auto active_begin_index() const -> size_t { return front_offset_; }
 
@@ -53,7 +56,7 @@ private:
 
     auto active_end_iterator() const -> ConstLayerIterator { return layers_.end(); }
 
-    auto append_position() -> LayerIterator { return schrodinger_ ? active_begin_iterator() : active_end_iterator(); }
+    auto append_position() -> LayerIterator { return newest_first_ ? active_begin_iterator() : active_end_iterator(); }
 
     auto append_layer(Layer layer) -> void { layers_.emplace(append_position(), std::move(layer)); }
 
@@ -65,11 +68,13 @@ private:
     }
 
 public:
-    explicit MPGraph(bool schrodinger) : schrodinger_(schrodinger) {}
+    explicit MPGraph(bool schrodinger) : schrodinger_(schrodinger), newest_first_(schrodinger) {}
 
-    explicit MPGraph(bool schrodinger, std::vector<Layer> layers)
+    /// `layers` in this picture's storage order: newest first for Schrödinger unless `newest_first` says otherwise.
+    explicit MPGraph(bool schrodinger, std::vector<Layer> layers, std::optional<bool> newest_first = std::nullopt)
         : schrodinger_(schrodinger),
-          layers_(std::move(layers)) {}
+          layers_(std::move(layers)),
+          newest_first_(newest_first.value_or(schrodinger)) {}
 
     /// Gate info (param_index, gen_coeff, gate_index) is written onto `storage` here while it is still
     /// mutable, before it is frozen into the Layer's shared const core.
@@ -97,11 +102,16 @@ public:
 
     auto get_layer_traversal(size_t layer_idx) const -> LayerTraversal { return get_layer(layer_idx).traversal(); }
 
-    /// Non-owning replay view over the active layers, in build order.
-    auto replay_view() const -> MPGraphView { return {layers_, active_begin_index(), layers(), false}; }
+    /// Non-owning replay view over the active layers, in storage order.
+    auto replay_view() const -> MPGraphView { return {layers_, active_begin_index(), layers(), false, !newest_first_}; }
 
-    /// Non-owning view over the active layers, newest first: the window of an adjoint sweep.
-    auto reverse_replay_view() const -> MPGraphView { return {layers_, active_begin_index(), layers(), true}; }
+    /// Non-owning view over the active layers in reverse storage order: the window of an adjoint sweep.
+    auto reverse_replay_view() const -> MPGraphView {
+        return {layers_, active_begin_index(), layers(), true, newest_first_};
+    }
+
+    /// Whether the active layers are stored newest first.
+    auto newest_first() const -> bool { return newest_first_; }
 
     auto is_schrodinger() const -> bool { return schrodinger_; }
 

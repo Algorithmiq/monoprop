@@ -30,17 +30,17 @@ namespace monoprop::detail {
 /*!
  * \brief Prune one owner's graph to the subgraph reaching `nonzero_inds`: the communicator-free core of pare_graph().
  *
- * A single backward sweep over the layers in the picture's order (last layer first in Heisenberg, first layer first
- * in Schrödinger). At each layer every partner-owner endpoint is kept before the cosine set is filtered: a
- * sin_recv target always, and a sin_send source only for a slot other than `flat_owner` (another shard of the same
- * process is a partner owner like a remote one). Cross-owner lists are never pruned. A layer whose filtered cosine
- * set is unchanged keeps recomputing; any other layer stores its filtered set, and an empty stored set replays
- * nothing. Cores stay shared with `graph`; the returned layer sequence is independently owned.
+ * A single backward sweep over the layers, newest first in either picture and storage order. At each layer every
+ * partner-owner endpoint is kept before the cosine set is filtered: a sin_recv target always, and a sin_send source
+ * only for a slot other than `flat_owner` (another shard of the same process is a partner owner like a remote one).
+ * Cross-owner lists are never pruned. A layer whose filtered cosine set is unchanged keeps recomputing; any other layer
+ * stores its filtered set, and an empty stored set replays nothing. Cores stay shared with `graph`; the returned layer
+ * sequence is independently owned.
  *
  * \param graph             The owner's graph.
  * \param nonzero_inds      Rows to keep; indices at or past `local_index_count` are ignored.
  * \param local_index_count The owner's row count.
- * \param schrodinger       The picture, which fixes the sweep order.
+ * \param schrodinger       The picture; must match `graph.is_schrodinger()`, or std::invalid_argument is thrown.
  * \param flat_owner        This owner's flat routing slot, `rank * T + shard`; never derived from a communicator.
  * \param full_cos_of_layer Writes layer i's full cosine set into its second argument, replacing the contents. The
  *                          sweep passes the same buffer for every layer, so a writer that reuses its capacity

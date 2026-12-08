@@ -385,6 +385,19 @@ inline auto fold_to_indices(const FoldCache<NumModes> &p) -> VecZ {
 }
 
 /*!
+ * \brief Append `tail`, whose indices all exceed those of `head`, to `head`. A word both hold is merged into one block.
+ */
+inline auto append_cos_mask(CosMask &head, const CosMask &tail) -> void {
+    auto it = tail.blocks.begin();
+    if (it != tail.blocks.end() && !head.blocks.empty() && head.blocks.back().first == it->first) {
+        head.blocks.back().second |= it->second;
+        ++it;
+    }
+    head.blocks.insert(head.blocks.end(), it, tail.blocks.end());
+    head.total_count += tail.total_count;
+}
+
+/*!
  * \brief A layer's full cosine set (see full_cos_mask()) folded into `out`, replacing its contents and reusing its
  * capacity: a caller that folds layer after layer into one buffer allocates it once instead of once per layer.
  */
@@ -409,6 +422,42 @@ auto full_cos_mask(const InvertedIndex<NumModes> &inverted_index, const LayerTra
     CosMask mask;
     full_cos_mask_into<NumModes>(inverted_index, layer, basis, mask);
     return mask;
+}
+
+/*!
+ * \brief The part of a layer's cosine set at or above `floor`, in the store's current numbering: what a compacted frame
+ * stores (LayerTraversal::own_cos()) before compaction removes the rows from the index. Allocated at its exact size.
+ * \param inverted_index The index, still holding the layer's rows.
+ * \param layer          The layer, not yet framed: its fold runs to scaled_count().
+ * \param basis          The coefficient encoding.
+ * \param floor          The frame floor.
+ */
+template <size_t NumModes>
+auto own_rows_cos_mask(const InvertedIndex<NumModes> &inverted_index,
+                       const LayerTraversal &layer,
+                       Basis basis,
+                       uint64_t floor) -> CosMask {
+    const auto lazy = make_lazy_fold<NumModes>(inverted_index,
+                                               generator_from_words<NumModes>(layer.generator_words()),
+                                               layer.scaled_count(),
+                                               basis);
+    const auto wlo = static_cast<size_t>(floor / 64);
+    if (wlo >= lazy.fold.mask_words) {
+        return {};
+    }
+    const uint64_t below_floor = (uint64_t{1} << (floor % 64)) - 1;
+    CosineWordBuilder builder;
+    for_each_cos_fold_word<NumModes>(inverted_index,
+                                     lazy,
+                                     wlo,
+                                     lazy.fold.mask_words,
+                                     fold_row_parity<NumModes>(inverted_index, lazy.fold),
+                                     [&builder, wlo, below_floor](size_t wi, uint64_t bits) {
+                                         builder.push_word(wi * 64, wi == wlo ? bits & ~below_floor : bits);
+                                     });
+    CosMask out = builder.finish();
+    out.blocks.shrink_to_fit();
+    return out;
 }
 
 /*!

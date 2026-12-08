@@ -37,11 +37,30 @@
 #include "monoprop/TypeAliases.h"
 #include "monoprop/Utilities.h"
 #include "monoprop/core/Monomial.h"
+#include "monoprop/detail/graph_encoding/MPGraphEncodingTypes.h"
 #include "monoprop/detail/operator/InvertedIndex.h"
 #include "monoprop/detail/operator/OperatorIndex.h"
 
-// Forward-declared to break an include cycle with algebra/Algebra.h.
 namespace monoprop {
+
+/*! @brief Moves the row values of a compacted RowFrame: `v[floor + k] = v[survivors[k]]`, then drops the tail.
+ *
+ *  `v` is indexed by row, and rows past its end are implicitly zero, so it may stop anywhere; `survivors` is
+ *  ascending within [floor, ...).
+ */
+template <typename T>
+auto compact_row_values(std::vector<T> &v, size_t floor, std::span<const TermIndex> survivors) -> void {
+    if (v.size() <= floor) {
+        return;
+    }
+    // The survivors inside `v`; the rest are implicit zeros, as are the rows they would move to.
+    const auto present = std::ranges::lower_bound(survivors, v.size(), {}, [](TermIndex r) { return size_t{r}; });
+    const auto kept = static_cast<size_t>(present - survivors.begin());
+    move_survivors_down(std::span<T>(v), floor, survivors.first(kept));
+    v.resize(floor + kept);
+}
+
+// Forward-declared to break an include cycle with algebra/Algebra.h.
 template <size_t NumModes, typename Rows>
 auto fully_paired_rows_from(size_t first, const Rows &op) -> VecZ;
 
