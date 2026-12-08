@@ -37,9 +37,8 @@ private:
     bool schrodinger_;
     std::vector<Layer> layers_;
     size_t front_offset_ = 0;
-    // Storage order: a Schrödinger graph stores its newest layer first, every other graph (a Heisenberg graph, or a
-    // slice) its oldest. Views derive their build order from it.
-    bool newest_first_;
+    bool newest_first_; ///< Storage order: a Schrödinger graph stores its newest layer first, every other graph (a
+                        ///< Heisenberg graph, or a slice) its oldest. Views derive their build order from it.
 
     auto active_begin_index() const -> size_t { return front_offset_; }
 

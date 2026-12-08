@@ -198,7 +198,8 @@ struct InvertedIndex {
         if (n >= row_count) {
             return;
         }
-        const size_t kept_words = (n + 63) / 64;
+        row_count = n;
+        const size_t kept_words = words();
         const uint64_t tail_mask = (n % 64 == 0) ? ~uint64_t{0} : (uint64_t{1} << (n % 64)) - 1;
         const auto clip = [kept_words, tail_mask](std::vector<uint64_t> &words) {
             if (words.size() > kept_words) {
@@ -221,7 +222,6 @@ struct InvertedIndex {
         if (!row_parity_.empty()) {
             clip(row_parity_);
         }
-        row_count = n;
     }
 
     auto memory_bytes() const -> size_t {

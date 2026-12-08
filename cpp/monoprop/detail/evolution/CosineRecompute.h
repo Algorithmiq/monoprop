@@ -437,30 +437,24 @@ auto own_rows_cos_mask(const InvertedIndex<NumModes> &inverted_index,
                        const LayerTraversal &layer,
                        Basis basis,
                        uint64_t floor) -> CosMask {
-    const auto gen = generator_from_words<NumModes>(layer.generator_words());
-    const FoldMask fold = make_fold_mask<NumModes>(inverted_index, gen, layer.scaled_count(), basis);
-    const size_t wlo = static_cast<size_t>(floor / 64);
-    if (wlo >= fold.mask_words) {
+    const auto lazy = make_lazy_fold<NumModes>(inverted_index,
+                                               generator_from_words<NumModes>(layer.generator_words()),
+                                               layer.scaled_count(),
+                                               basis);
+    const auto wlo = static_cast<size_t>(floor / 64);
+    if (wlo >= lazy.fold.mask_words) {
         return {};
     }
-    const auto fold_gen = algebra_fold_generator<NumModes>(basis, gen);
-    const auto gen_columns = build_even_parity_generator_columns<NumModes>(fold_gen);
-    std::vector<uint64_t> words(fold.mask_words - wlo); // combine_columns_block zero-fills
-    combine_columns_block<NumModes>(inverted_index,
-                                    {gen_columns.indices.data(), gen_columns.count},
-                                    words.data(),
-                                    wlo,
-                                    fold.mask_words);
-    const uint64_t *const row_parity = fold_row_parity<NumModes>(inverted_index, fold);
-    const uint64_t below_floor = (floor % 64 == 0) ? 0 : (uint64_t{1} << (floor % 64)) - 1;
+    const uint64_t below_floor = (uint64_t{1} << (floor % 64)) - 1;
     CosineWordBuilder builder;
-    for (size_t wi = wlo; wi < fold.mask_words; ++wi) {
-        uint64_t bits = apply_fold_mask(words[wi - wlo], wi, fold, row_parity);
-        if (wi == wlo) {
-            bits &= ~below_floor;
-        }
-        builder.push_word(wi * 64, bits);
-    }
+    for_each_cos_fold_word<NumModes>(inverted_index,
+                                     lazy,
+                                     wlo,
+                                     lazy.fold.mask_words,
+                                     fold_row_parity<NumModes>(inverted_index, lazy.fold),
+                                     [&builder, wlo, below_floor](size_t wi, uint64_t bits) {
+                                         builder.push_word(wi * 64, wi == wlo ? bits & ~below_floor : bits);
+                                     });
     CosMask out = builder.finish();
     out.blocks.shrink_to_fit();
     return out;

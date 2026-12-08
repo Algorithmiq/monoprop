@@ -21,6 +21,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -199,5 +200,17 @@ struct RowFrame final {
         return compacted ? static_cast<size_t>(survivors[k]) : static_cast<size_t>(floor) + k;
     }
 };
+
+/*!
+ * \brief The move a compacted RowFrame makes on a row-indexed vector: `x[floor + k] = x[survivors[k]]` for each k.
+ *
+ * Ascending: survivor k's source is at or above floor + k, which earlier moves have already read.
+ */
+template <typename T>
+auto move_survivors_down(std::span<T> x, size_t floor, std::span<const TermIndex> survivors) -> void {
+    for (size_t k = 0; k < survivors.size(); ++k) {
+        x[floor + k] = x[survivors[k]];
+    }
+}
 
 } // namespace monoprop
