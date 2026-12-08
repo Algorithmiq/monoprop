@@ -193,7 +193,7 @@ struct InvertedIndex {
         }
     }
 
-    // Drop rows [n, rows()), the inverse of appending them; append_rows(op, n, k) then indexes new rows from n.
+    //! Drop rows [n, rows()), the inverse of appending them; append_rows(op, n, k) then indexes new rows from n.
     auto truncate(size_t n) -> void {
         if (n >= row_count) {
             return;

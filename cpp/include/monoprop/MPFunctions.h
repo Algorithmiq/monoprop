@@ -116,6 +116,7 @@ monoprop_EXPORT auto ev_op_gradient(const EvalRequest &request,
                                     const detail::CosCallbacks &cos = {}) -> VecD;
 
 /// Prune `graph` to the subgraph reaching `nonzero_inds`; `full_cos_of_layer(i)` supplies layer i's full cosine set.
+/// `schrodinger` must match `graph.is_schrodinger()`, or std::invalid_argument is thrown.
 monoprop_EXPORT auto pare_graph(const MPGraph &graph,
                                 const VecZ &nonzero_inds,
                                 size_t local_index_count,

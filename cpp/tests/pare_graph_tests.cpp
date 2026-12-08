@@ -18,8 +18,12 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
+#include <stdexcept>
 #include <variant>
+#include <vector>
 
+#include "GraphBuildHarness.h"
 #include "TestUtilities.h"
 
 #include "monoprop/MPFunctions.h"
@@ -165,4 +169,29 @@ BOOST_AUTO_TEST_CASE(pare_graph_energy_matches_unpared) {
     auto ev_real = sim_real.expectation_value_functional(std::optional<double>{1e-10});
     const double e_real = ev_real(data.parameters);
     BOOST_CHECK_SMALL(std::abs(e_real - data.actual_expval), 1e-9);
+}
+
+// The sweep runs newest layer first whatever the storage order: a slice stores its layers oldest first in either
+// picture, unlike a live Schrödinger graph.
+BOOST_AUTO_TEST_CASE(pare_graph_sweeps_newest_first_in_every_storage_order) {
+    constexpr size_t num_layers = 4;
+    for (const bool schrodinger : {false, true}) {
+        MPGraph live = graph_with_gates(schrodinger, num_layers);
+        const MPGraph slice = live.slice_graph(num_layers, /*contract=*/false);
+        BOOST_REQUIRE(!slice.newest_first());
+        for (const MPGraph *graph : std::initializer_list<const MPGraph *>{&live, &slice}) {
+            BOOST_TEST_CONTEXT("schrodinger " << schrodinger << ", newest first " << graph->newest_first()) {
+                std::vector<size_t> visited;
+                const auto provider = [&](size_t i) -> CosMask {
+                    visited.push_back(graph->get_layer(i).core().gate_index);
+                    return {};
+                };
+                static_cast<void>(pare_graph(*graph, {}, 0, schrodinger, MPI_COMM_SELF, provider));
+                BOOST_TEST(visited == (std::vector<size_t>{3, 2, 1, 0}), boost::test_tools::per_element());
+            }
+        }
+        BOOST_CHECK_THROW(
+            static_cast<void>(pare_graph(live, {}, 0, !schrodinger, MPI_COMM_SELF, [](size_t) { return CosMask{}; })),
+            std::invalid_argument);
+    }
 }

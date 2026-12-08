@@ -42,6 +42,7 @@
  */
 
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <limits>
 #include <span>
@@ -66,11 +67,11 @@ struct Edge {
 class FrameSweep {
 public:
     /*!
-     * \param graph      The view; its layers must outlive the sweep.
+     * \param graph      The view, copied; the layers it views must outlive the sweep.
      * \param down_view  Whether the sweep steps the view's layers from its last to its first.
      */
     FrameSweep(const MPGraphView &graph, bool down_view)
-        : graph_(&graph),
+        : graph_(graph),
           down_view_(down_view),
           with_build_time_(graph.build_order() != down_view) {
         for (size_t i = 0; i < graph.layers(); ++i) {
@@ -80,6 +81,7 @@ public:
             }
             active_ = true;
             max_end_ = std::max(max_end_, static_cast<size_t>(frame->end));
+            kept_end_ = std::max(kept_end_, static_cast<size_t>(frame->kept_end()));
             first_floor_ = std::min(first_floor_, static_cast<size_t>(frame->floor));
         }
     }
@@ -90,8 +92,17 @@ public:
     //! Whether the sweep runs with build time.
     [[nodiscard]] auto with_build_time() const -> bool { return with_build_time_; }
 
-    //! The size a working vector needs, for a store of `rows` rows.
-    [[nodiscard]] auto width(size_t rows) const -> size_t { return std::max(rows, max_end_); }
+    /*!
+     * \brief The size a working vector needs, for a store of `rows` rows.
+     *
+     * Every sweep sizes its vector here, so this checks the sweep's contract: no row lies above the last frame. The
+     * frames' edges overwrite [floor, end) in each frame's own numbering, so a row past the last frame's kept_end()
+     * would be lost. Every build closes its frame, so only rows added outside a build could break this.
+     */
+    [[nodiscard]] auto width(size_t rows) const -> size_t {
+        assert(!active_ || rows <= kept_end_);
+        return std::max(rows, max_end_);
+    }
 
     //! Rows below this are in no frame (the store size when none is framed).
     [[nodiscard]] auto first_floor(size_t rows) const -> size_t { return active_ ? first_floor_ : rows; }
@@ -101,7 +112,7 @@ public:
         if (!active_) {
             return {};
         }
-        const size_t layers = graph_->layers();
+        const size_t layers = graph_.layers();
         const RowFrame *before = p > 0 ? frame_at_(p - 1) : nullptr;
         const RowFrame *after = p < layers ? frame_at_(p) : nullptr;
         if (before == after) {
@@ -112,23 +123,24 @@ public:
 
 private:
     [[nodiscard]] auto frame_at_(size_t step) const -> const RowFrame * {
-        const size_t layer = down_view_ ? graph_->layers() - 1 - step : step;
-        return graph_->get_layer(layer).frame();
+        const size_t layer = down_view_ ? graph_.layers() - 1 - step : step;
+        return graph_.get_layer(layer).frame();
     }
 
-    const MPGraphView *graph_;
+    MPGraphView graph_;
     bool down_view_;
     bool with_build_time_;
     bool active_ = false;
     size_t max_end_ = 0;
+    size_t kept_end_ = 0; //!< The last frame's kept_end(), past which no row may lie.
     size_t first_floor_ = std::numeric_limits<size_t>::max();
 };
 
 //! row_across(): a row whose value the reverse pass takes back from a frame checkpoint instead.
-inline constexpr size_t kRowCheckpointed = std::numeric_limits<size_t>::max();
+inline constexpr size_t row_checkpointed = std::numeric_limits<size_t>::max();
 
 /*!
- * \brief Where `row` of the layer the sweep stepped before `edge` is once the sweep has crossed it, or kRowCheckpointed
+ * \brief Where `row` of the layer the sweep stepped before `edge` is once the sweep has crossed it, or row_checkpointed
  *        when the reverse pass takes its value back from a frame checkpoint (FrameCheckpoints) before it reads it.
  *
  * With build time, rows the gather dropped are checkpointed; against it, every row of the frame left.
@@ -141,12 +153,12 @@ inline auto row_across(size_t row, const Edge &edge, bool with_build_time) -> si
         }
         const auto it = std::ranges::lower_bound(left->survivors, row, {}, [](TermIndex r) { return size_t{r}; });
         if (it == left->survivors.end() || size_t{*it} != row) {
-            return kRowCheckpointed;
+            return row_checkpointed;
         }
         return static_cast<size_t>(left->floor) + static_cast<size_t>(it - left->survivors.begin());
     }
     if (edge.leave != nullptr && row >= edge.leave->floor) {
-        return kRowCheckpointed;
+        return row_checkpointed;
     }
     const RowFrame *entered = edge.enter;
     if (entered == nullptr || !entered->compacted || row < entered->floor) {
