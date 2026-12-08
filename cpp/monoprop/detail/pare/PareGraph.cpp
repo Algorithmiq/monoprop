@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -96,6 +97,9 @@ auto pare_graph_owner(const MPGraph &graph,
                       bool schrodinger,
                       size_t flat_owner,
                       const std::function<void(size_t, CosMask &)> &full_cos_of_layer) -> MPGraph {
+    if (schrodinger != graph.is_schrodinger()) {
+        throw std::invalid_argument("pare_graph: `schrodinger` does not match the graph's picture");
+    }
     const size_t num_layers = graph.layers();
     const size_t my_rank = flat_owner;
 
@@ -119,7 +123,8 @@ auto pare_graph_owner(const MPGraph &graph,
     // mark_cross_rank_endpoints_kept), so nodes_to_keep stays consistent across ranks with no exchange.
     // Cross-rank lists are never pruned; the keep-set only has to be right so cos pruning stays exact.
     for (size_t iter = 0; iter < num_layers; ++iter) {
-        const size_t layer_idx = schrodinger ? iter : (num_layers - 1 - iter);
+        // Newest layer first, whatever the storage order: a slice stores its layers oldest first in either picture.
+        const size_t layer_idx = graph.newest_first() ? iter : (num_layers - 1 - iter);
         const auto &layer = graph.get_layer(layer_idx);
         const auto lt = layer.traversal();
 

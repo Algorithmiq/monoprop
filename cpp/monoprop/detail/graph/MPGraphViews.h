@@ -82,7 +82,7 @@ public:
 
     auto layers() const -> size_t { return count_; }
 
-    // Whether layer i + 1 was built after layer i.
+    //! Whether layer i + 1 was built after layer i.
     auto build_order() const -> bool { return build_order_; }
 
     auto get_layer(size_t layer_idx) const -> const Layer & { return (*layers_)[checked_layer_offset(layer_idx)]; }
