@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <cassert>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -41,7 +42,9 @@ struct LayerTraversal final {
         : core_(&core),
           pruned_cos_(pruned_cos),
           frame_(frame),
-          own_cos_(own_cos) {}
+          own_cos_(own_cos) {
+        assert(own_cos == nullptr || frame != nullptr);
+    }
 
     // Reports 0 for recompute layers (no stored cosine); check has_stored_cos() first, or a normally-built
     // graph — every layer of which recomputes — looks like it has no cosine indices at all.
@@ -55,12 +58,12 @@ struct LayerTraversal final {
 
     auto scaled_count() const -> uint64_t { return core_->scaled_count; }
 
-    // In a compacted frame: the cosine set's rows of the frame itself, [frame floor, scaled_count()), in the
-    // frame's numbering, frozen when the frame closed; nullptr otherwise.
+    //! In a compacted frame: the cosine set's rows of the frame itself, [frame floor, scaled_count()), in the
+    //! frame's numbering, frozen when the frame closed; nullptr otherwise.
     auto own_cos() const -> const CosMask * { return own_cos_; }
 
-    // The bound the inverted-index fold is truncated to: the frame floor when own_cos() holds the rows above it (the
-    // index no longer has them), else scaled_count().
+    //! The bound the inverted-index fold is truncated to: the frame floor when own_cos() holds the rows above it (the
+    //! index no longer has them), else scaled_count().
     auto fold_limit() const -> uint64_t { return own_cos_ != nullptr ? frame_->floor : core_->scaled_count; }
     auto generator_words() const -> const std::vector<uint64_t> & { return core_->generator_words; }
 
@@ -149,8 +152,10 @@ struct Layer final {
         return LayerTraversal(core(), pruned_cos(), frame_.get(), own_cos_.get());
     }
 
-    // Attach the layer's row frame when it closes, with the own-rows cosine part of a compacted frame (else null).
+    //! Attach the layer's row frame when it closes, with the own-rows cosine part of a compacted frame (else null);
+    //! an own-rows part needs its frame, whose floor bounds the fold.
     auto set_frame(std::shared_ptr<const RowFrame> frame, std::shared_ptr<const CosMask> own_cos) -> void {
+        assert(own_cos == nullptr || frame != nullptr);
         frame_ = std::move(frame);
         own_cos_ = std::move(own_cos);
     }

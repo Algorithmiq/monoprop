@@ -559,8 +559,8 @@ private:
     auto reserve_rows(size_t n) -> void { rows_.reserve(n * stride_); }
     auto reserve_index(size_t n) -> void { table_.rehash_to(slots_for_(n + 1)); }
 
-    // The lookup slot naming row `i`, searched along the probe chain of the monomial row `i` holds; nullopt when the
-    // row is not in the lookup.
+    //! The lookup slot naming row `i`, searched along the probe chain of the monomial row `i` holds; nullopt when the
+    //! row is not in the lookup.
     auto slot_of_row_(size_t i) const -> std::optional<size_t> {
         const uint32_t h = fold_hash(row(i));
         for (size_t s = spread(h) & table_.mask; table_.slots[s].idx != kEmptySlot; s = (s + 1) & table_.mask) {

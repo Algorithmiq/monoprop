@@ -280,12 +280,12 @@ BOOST_AUTO_TEST_CASE(row_across_maps_rows_over_an_edge) {
     BOOST_TEST(frames::row_across(1, forward, true) == 1u);
     BOOST_TEST(frames::row_across(3, forward, true) == 2u);
     BOOST_TEST(frames::row_across(6, forward, true) == 4u);
-    BOOST_TEST(frames::row_across(4, forward, true) == frames::kRowCheckpointed);
+    BOOST_TEST(frames::row_across(4, forward, true) == frames::row_checkpointed);
     // Against it, from `next` into `left`: next's rows come back from a checkpoint, left's kept rows go back up.
     const frames::Edge backward{.leave = &next, .enter = &left};
     BOOST_TEST(frames::row_across(1, backward, false) == 1u);
     BOOST_TEST(frames::row_across(3, backward, false) == 5u);
-    BOOST_TEST(frames::row_across(5, backward, false) == frames::kRowCheckpointed);
+    BOOST_TEST(frames::row_across(5, backward, false) == frames::row_checkpointed);
 }
 
 BOOST_AUTO_TEST_CASE(frame_checkpoints_are_last_in_first_out) {
