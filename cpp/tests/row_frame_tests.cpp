@@ -68,11 +68,9 @@ auto row_monomial(size_t r) -> MSet {
     return bs(modes);
 }
 
-auto cos_indices(const CosMask &mask) -> std::vector<size_t> {
-    std::vector<size_t> out;
-    for (const auto &[base, bits] : mask.blocks) {
-        for_each_cos_index(base, bits, [&](size_t i) { out.push_back(i); });
-    }
+auto cos_indices(const CosMask &mask) -> std::vector<TermIndex> {
+    std::vector<TermIndex> out;
+    cos_indices_mask(mask, out);
     return out;
 }
 
@@ -92,14 +90,14 @@ BOOST_AUTO_TEST_SUITE(row_frames)
 
 // compact_tail moves the survivors down over the erased rows, spilled rows included, and the lookup follows them.
 BOOST_AUTO_TEST_CASE(operator_index_compact_tail_renumbers_survivors) {
-    constexpr size_t kRows = 9;
+    constexpr size_t num_rows = 9;
     std::vector<MSet> terms;
-    for (size_t r = 0; r < kRows; ++r) {
+    for (size_t r = 0; r < num_rows; ++r) {
         terms.push_back(row_monomial(r));
     }
     auto op = kernel_test::make_op<N>(terms);
     auto &store = *op.store;
-    BOOST_TEST_REQUIRE(store.indexed_count() == kRows);
+    BOOST_TEST_REQUIRE(store.indexed_count() == num_rows);
     const std::vector<TermIndex> survivors{3, 5, 6, 8};
     for (const TermIndex r : {2U, 4U, 7U}) {
         store.erase_row(r);
@@ -110,12 +108,12 @@ BOOST_AUTO_TEST_CASE(operator_index_compact_tail_renumbers_survivors) {
     BOOST_TEST(store.indexed_count() == store.size());
     for (size_t r = 0; r < 2; ++r) {
         BOOST_TEST((store.row(r) == row_monomial(r)));
-        BOOST_TEST(store.find(row_monomial(r)).value_or(kRows) == r);
+        BOOST_TEST(store.find(row_monomial(r)).value_or(num_rows) == r);
     }
     for (size_t k = 0; k < survivors.size(); ++k) {
         BOOST_TEST_CONTEXT("survivor " << k) {
             BOOST_TEST((store.row(2 + k) == row_monomial(survivors[k])));
-            BOOST_TEST(store.find(row_monomial(survivors[k])).value_or(kRows) == 2 + k);
+            BOOST_TEST(store.find(row_monomial(survivors[k])).value_or(num_rows) == 2 + k);
         }
     }
     for (const size_t r : {2U, 4U, 7U}) {
@@ -185,7 +183,7 @@ BOOST_AUTO_TEST_CASE(append_cos_mask_merges_a_shared_word) {
     CosMask head{.blocks = {{0, 0b1}, {64, 0b10}}, .total_count = 2};
     const CosMask tail{.blocks = {{64, 0b100}, {128, 0b1}}, .total_count = 2};
     append_cos_mask(head, tail);
-    BOOST_TEST(cos_indices(head) == (std::vector<size_t>{0, 65, 66, 128}), boost::test_tools::per_element());
+    BOOST_TEST(cos_indices(head) == (std::vector<TermIndex>{0, 65, 66, 128}), boost::test_tools::per_element());
     BOOST_TEST(head.blocks.size() == 3u);
     BOOST_TEST(head.total_count == 4u);
 
@@ -197,32 +195,32 @@ BOOST_AUTO_TEST_CASE(append_cos_mask_merges_a_shared_word) {
 // A layer's own-rows part is its full cosine set at or above the floor, and the fold below the floor plus that part is
 // the whole set, in order.
 BOOST_AUTO_TEST_CASE(own_rows_cos_mask_is_the_full_set_above_the_floor) {
-    constexpr size_t kModes = 8;
-    const auto data = test_utils::load_case_data<kModes>("random_exact.msgpack");
-    auto sim = test_utils::build_simulator<kModes>(data);
+    constexpr size_t num_modes = 8;
+    const auto data = test_utils::load_case_data<num_modes>("random_exact.msgpack");
+    auto sim = test_utils::build_simulator<num_modes>(data);
     sim.build_graph(data.majoranas, data.param_inds, data.gen_coeffs);
     const auto &graph = sim.graph();
     const auto &index = sim.mp_op().inverted_index();
     BOOST_TEST_REQUIRE(graph.layers() > 0u);
     for (size_t l = 0; l < graph.layers(); ++l) {
         const auto lt = graph.get_layer_traversal(l);
-        const auto full = cos_indices(full_cos_mask<kModes>(index, lt, Basis::Majorana));
+        const auto full = cos_indices(full_cos_mask<num_modes>(index, lt, Basis::Majorana));
         const size_t rows = lt.scaled_count();
         BOOST_TEST_REQUIRE(rows > 0u);
         for (const size_t floor : {size_t{0}, rows / 3, size_t{64}, rows - 1, rows, rows + 70}) {
             BOOST_TEST_CONTEXT("layer " << l << ", floor " << floor) {
-                const CosMask own = own_rows_cos_mask<kModes>(index, lt, Basis::Majorana, floor);
-                std::vector<size_t> above;
-                std::ranges::copy_if(full, std::back_inserter(above), [floor](size_t i) { return i >= floor; });
+                const CosMask own = own_rows_cos_mask<num_modes>(index, lt, Basis::Majorana, floor);
+                std::vector<TermIndex> above;
+                std::ranges::copy_if(full, std::back_inserter(above), [floor](TermIndex i) { return i >= floor; });
                 BOOST_TEST(cos_indices(own) == above, boost::test_tools::per_element());
                 BOOST_TEST(own.total_count == above.size());
                 BOOST_TEST(own.blocks.capacity() == own.blocks.size());
 
-                CosMask below =
-                    fold_to_cos_mask<kModes>(make_fold_cache<kModes>(index,
-                                                                     generator_from_words<kModes>(lt.generator_words()),
-                                                                     std::min(floor, rows),
-                                                                     Basis::Majorana));
+                CosMask below = fold_to_cos_mask<num_modes>(
+                    make_fold_cache<num_modes>(index,
+                                               generator_from_words<num_modes>(lt.generator_words()),
+                                               std::min(floor, rows),
+                                               Basis::Majorana));
                 append_cos_mask(below, own);
                 BOOST_TEST(cos_indices(below) == full, boost::test_tools::per_element());
             }
@@ -245,7 +243,7 @@ BOOST_AUTO_TEST_CASE(frame_edge_moves_on_a_compacted_frame) {
     BOOST_TEST(std::vector<double>(x.begin(), x.begin() + 5) == (std::vector<double>{-1, -2, 12, 13, 14}),
                boost::test_tools::per_element());
 
-    const std::vector<double> fill{20, 21, 22, 23, 24};
+    const std::vector<double> fill{20, 22}; // one value per retired row: 2 and 4
     frames::ungather<double>(x, frame, fill);
     BOOST_TEST(x == (std::vector<double>{-1, -2, 20, 12, 22, 13, 14}), boost::test_tools::per_element());
     frames::gather<double>(x, frame);
@@ -295,14 +293,17 @@ BOOST_AUTO_TEST_CASE(frame_checkpoints_are_last_in_first_out) {
     const RowFrame b = frame_of(1, 4, {1, 2, 3});
     const std::vector<double> x{1, 2, 3, 4};
     frames::FrameCheckpoints saved;
-    saved.push(x, a);
-    saved.push(x, b);
+    saved.push(x, a, false);
+    saved.push(x, b, false);
     BOOST_TEST((std::vector<double>(saved.top().begin(), saved.top().end()) == std::vector<double>{2, 3, 4}));
     saved.pop();
     BOOST_TEST((std::vector<double>(saved.top().begin(), saved.top().end()) == std::vector<double>{1, 2}));
     saved.pop();
     BOOST_TEST(saved.marks.empty());
     BOOST_TEST(saved.values.empty());
+
+    saved.push(x, frame_of(0, 4, {1, 3}), true); // only the retired rows, 0 and 2
+    BOOST_TEST((std::vector<double>(saved.top().begin(), saved.top().end()) == std::vector<double>{1, 3}));
 }
 
 namespace {

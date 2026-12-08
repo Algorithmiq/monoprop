@@ -33,8 +33,8 @@
  * read below their own end only.
  *
  * The gradient's reverse pass un-evolves the operator against the direction of its forward sweep, which cannot recover
- * the rows a gather or eject dropped. The forward sweep saves a frame's rows when it leaves it (FrameCheckpoints), and
- * the reverse pass puts them back when it enters the frame again: around a gather only the retired rows (survivors come
+ * the rows a gather or eject dropped. The forward sweep saves them when it leaves a frame (FrameCheckpoints), and the
+ * reverse pass puts them back when it enters the frame again: around a gather only the retired rows (survivors come
  * back from where the later layers left them), around an eject the whole frame.
  *
  * Frame-less layers (built before their shard first compacted) precede every framed layer in build order, and their
@@ -163,17 +163,14 @@ inline auto row_across(size_t row, const Edge &edge, bool with_build_time) -> si
  */
 inline auto inject(std::span<double> x, const RowFrame &frame, std::span<const double> in) -> void {
     const auto floor = static_cast<size_t>(frame.floor);
-    const auto end = static_cast<size_t>(frame.end);
-    const auto from_input = [&in](size_t row) { return row < in.size() ? in[row] : 0.0; };
-    if (!frame.compacted) {
-        for (size_t r = floor; r < end; ++r) {
-            x[r] = from_input(r);
-        }
-        return;
+    if (frame.compacted) {
+        std::fill(x.begin() + static_cast<std::ptrdiff_t>(floor),
+                  x.begin() + static_cast<std::ptrdiff_t>(frame.end),
+                  0.0);
     }
-    std::fill(x.begin() + static_cast<std::ptrdiff_t>(floor), x.begin() + static_cast<std::ptrdiff_t>(end), 0.0);
-    for (size_t k = 0; k < frame.survivors.size(); ++k) {
-        x[frame.survivors[k]] = from_input(floor + k);
+    const auto kept = static_cast<size_t>(frame.kept_end() - frame.floor);
+    for (size_t k = 0; k < kept; ++k) {
+        x[frame.source(k)] = floor + k < in.size() ? in[floor + k] : 0.0;
     }
 }
 
@@ -183,19 +180,14 @@ inline auto inject(std::span<double> x, const RowFrame &frame, std::span<const d
  */
 template <typename T>
 auto gather(std::span<T> x, const RowFrame &frame) -> void {
-    if (!frame.compacted) {
-        return;
-    }
-    const auto floor = static_cast<size_t>(frame.floor);
-    // Ascending: survivor k's source is at or above floor + k, which earlier moves have already read.
-    for (size_t k = 0; k < frame.survivors.size(); ++k) {
-        x[floor + k] = x[frame.survivors[k]];
+    if (frame.compacted) {
+        move_survivors_down(x, static_cast<size_t>(frame.floor), frame.survivors);
     }
 }
 
 /*!
- * \brief Kept row k moves back up from floor + k to its row in the frame; every retired row takes `fill`'s value for it
- *        (indexed from floor), or zero when `fill` is empty.
+ * \brief Kept row k moves back up from floor + k to its row in the frame; the j-th retired row (ascending) takes
+ *        `fill[j]`, or zero when `fill` is empty.
  */
 template <typename T>
 auto ungather(std::span<T> x, const RowFrame &frame, std::span<const T> fill = {}) -> void {
@@ -205,17 +197,17 @@ auto ungather(std::span<T> x, const RowFrame &frame, std::span<const T> fill = {
     const auto floor = static_cast<size_t>(frame.floor);
     const auto end = static_cast<size_t>(frame.end);
     const auto &survivors = frame.survivors;
-    // Descending: survivor k's source floor + k lies below every row a later survivor moves to.
-    for (size_t k = survivors.size(); k-- > 0;) {
-        x[survivors[k]] = x[floor + k];
-    }
-    size_t next = 0;
-    for (size_t r = floor; r < end; ++r) {
-        if (next < survivors.size() && survivors[next] == r) {
-            ++next;
-            continue;
+    // Descending, one pass: with k survivors below row r, every source still to be read, floor + j for j < k, lies
+    // below r. A retired row r is retired row (r - floor - k).
+    size_t k = survivors.size();
+    for (size_t r = end; r-- > floor;) {
+        if (k > 0 && survivors[k - 1] == r) {
+            --k;
+            x[r] = x[floor + k];
         }
-        x[r] = fill.empty() ? T{} : fill[r - floor];
+        else {
+            x[r] = fill.empty() ? T{} : fill[r - floor - k];
+        }
     }
 }
 
@@ -243,12 +235,23 @@ struct FrameCheckpoints {
         marks.clear();
     }
 
-    //! Save `x` over the frame's rows [floor, end).
-    auto push(std::span<const double> x, const RowFrame &frame) -> void {
+    //! Save `x` over the frame's rows [floor, end), or over its retired rows only (ascending) when `retired_only`.
+    auto push(std::span<const double> x, const RowFrame &frame, bool retired_only) -> void {
         marks.push_back(values.size());
-        values.insert(values.end(),
-                      x.begin() + static_cast<std::ptrdiff_t>(frame.floor),
-                      x.begin() + static_cast<std::ptrdiff_t>(frame.end));
+        if (!retired_only) {
+            values.insert(values.end(),
+                          x.begin() + static_cast<std::ptrdiff_t>(frame.floor),
+                          x.begin() + static_cast<std::ptrdiff_t>(frame.end));
+            return;
+        }
+        size_t next = 0;
+        for (auto r = static_cast<size_t>(frame.floor); r < frame.end; ++r) {
+            if (next < frame.survivors.size() && frame.survivors[next] == r) {
+                ++next;
+                continue;
+            }
+            values.push_back(x[r]);
+        }
     }
 
     //! The last saved frame's rows; valid until the next push().
@@ -264,8 +267,8 @@ struct FrameCheckpoints {
 };
 
 /*!
- * \brief Whether the forward sweep saves `frame` when it leaves it: with build time only a compacted frame drops rows,
- *        against it a later (earlier-built) frame may overwrite any frame's rows.
+ * \brief Whether the forward sweep saves `frame` when it leaves it: with build time only a compacted frame drops rows
+ *        (its retired ones are saved), against it a later frame may overwrite any frame's rows (all are saved).
  */
 inline auto saves(const RowFrame &frame, bool with_build_time) -> bool {
     return frame.compacted || !with_build_time;
@@ -286,7 +289,7 @@ inline auto cross_edge(std::span<double> x,
                        FrameCheckpoints *saved = nullptr) -> void {
     if (edge.leave != nullptr) {
         if (saved != nullptr && saves(*edge.leave, with_build_time)) {
-            saved->push(x, *edge.leave);
+            saved->push(x, *edge.leave, with_build_time);
         }
         if (with_build_time) {
             gather<double>(x, *edge.leave);
@@ -372,9 +375,10 @@ auto sweep(VecD coeffs, const MPGraphView &graph, bool down_view, Step &&step) -
         }
         return coeffs;
     }
-    const VecD in = coeffs;
-    const size_t rows = in.size();
+    const size_t rows = coeffs.size();
     const bool with_time = frames.with_build_time();
+    // Only inject reads the input, and only with build time.
+    const VecD in = with_time ? coeffs : VecD{};
     coeffs.resize(frames.width(rows), 0.0);
     VecD out(with_time ? 0 : rows, 0.0);
     for (size_t p = 0; p < layers; ++p) {
