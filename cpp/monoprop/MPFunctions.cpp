@@ -23,6 +23,7 @@
 #include "monoprop/Evolution.h"
 #include "monoprop/detail/evolution/CosineRecomputeCallbacks.h"
 #include "monoprop/detail/evolution/LayerReplay.h"
+#include "monoprop/detail/evolution/RowFrameSweep.h"
 #include "monoprop/detail/mpi/OperationFailure.h"
 
 namespace monoprop {
@@ -39,6 +40,7 @@ struct EvalScratch {
     VecD gradient;
     detail::replay::CosRecords records; ///< the selective pre-layer records of the reverse pass
     std::vector<uint8_t> cos_wanted;    ///< per layer: which records the parameters earn it
+    detail::frames::SweepState sweep;   ///< the forward pass's row frames, and the reverse pass's
 };
 
 auto eval_scratch() -> EvalScratch & {
@@ -88,24 +90,29 @@ auto prepare_evolved_operator(const EvalRequest &request, mpi::Comm comm, const 
     // Local work between the per-layer exchanges; each exchange guards its own in-flight phase.
     mpi::guard_distributed(comm, [&] {
         scratch.op = request.op;
-        if (!record) {
-            scratch.op = evolve_operator(std::move(scratch.op),
-                                         request.graph,
-                                         scratch.mapped_params,
-                                         comm,
-                                         cos.scale,
-                                         request.parallel);
-            return;
-        }
-        // Step layer by layer so each record is taken while op still holds that layer's pre-layer values.
+        // Row frames move op between numberings at their edges; recording, the sweep also keeps what the reverse pass
+        // cannot recover (RowFrameSweep.h).
+        auto &sweep = scratch.sweep;
+        sweep.begin(detail::frames::FrameSweep(request.graph, false), scratch.op, request.op, record);
         for (size_t i = 0; i < layers; ++i) {
-            detail::replay::record_pre_layer(scratch.records,
-                                             scratch.cos_wanted,
-                                             request.graph,
-                                             cos.indices,
-                                             i,
-                                             scratch.op);
+            const auto edge = sweep.cross(scratch.op, i);
+            if (record) {
+                // Taken while op still holds this layer's pre-layer values.
+                detail::replay::record_pre_layer(scratch.records,
+                                                 scratch.cos_wanted,
+                                                 request.graph,
+                                                 cos.indices,
+                                                 i,
+                                                 scratch.op,
+                                                 edge,
+                                                 sweep.frames().with_build_time());
+            }
             evolve_step(scratch.op, request.graph, scratch.mapped_params[i], i, comm, cos.scale, request.parallel);
+        }
+        sweep.cross(scratch.op, layers);
+        if (!record) {
+            sweep.take_result(scratch.op);
+            return;
         }
         detail::replay::close_records(scratch.records, layers);
     });
@@ -257,15 +264,18 @@ auto ev_and_grad(const EvalRequest &request, mpi::Comm comm, const detail::CosCa
 
     auto &state_ = scratch.state;
     auto &op_ = scratch.op;
-    const auto expectation_value = mpi::allreduce_sum(inner_product(state_, op_), comm);
+    auto &sweep = scratch.sweep;
+    const auto expectation_value = mpi::allreduce_sum(inner_product(state_, sweep.result(op_)), comm);
 
     const auto &parameter_mapping = request.parameter_mapping;
     // Local work between the per-layer exchanges and before the gradient allreduce.
     mpi::guard_distributed(comm, [&] {
+        sweep.begin_reverse(state_);
         scratch.gradient.assign(request.params.size(), 0.0);
         for (size_t i = 0; i < parameter_mapping.size(); ++i) {
             const auto idx = parameter_mapping.size() - 1 - i;
             const auto param_ind = parameter_mapping[i];
+            sweep.cross_reverse(op_, state_, i);
             scratch.gradient[param_ind] += state_operator_derivative_local(
                 state_,
                 op_,
@@ -299,10 +309,11 @@ auto ev_op_gradient(const EvalRequest &request, mpi::Comm comm, const detail::Co
     // never divides by cos θ as an inverse would.
     auto &mapped_params = eval_scratch().mapped_params;
     fill_mapped_params(mapped_params, request.params, request.parameter_mapping, request.gen_coeffs, -1.0, true);
-    for (size_t i = request.graph.layers(); i-- > 0;) {
-        evolve_step(gradient, request.graph, mapped_params[i], i, comm, cos.scale);
-    }
-    return gradient;
+    const size_t layers = request.graph.layers();
+    return detail::frames::sweep(std::move(gradient), request.graph, true, [&](VecD &swept, size_t p) {
+        const size_t i = layers - 1 - p;
+        evolve_step(swept, request.graph, mapped_params[i], i, comm, cos.scale);
+    });
 }
 
 } // namespace monoprop

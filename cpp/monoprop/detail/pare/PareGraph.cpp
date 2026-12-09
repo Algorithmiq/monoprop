@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "monoprop/detail/evolution/RowFrameSweep.h"
 #include "monoprop/detail/graph_encoding/MPGraphEncodingStorage.h"
 #include "monoprop/detail/mpi/MPICompat.h"
 
@@ -103,7 +104,12 @@ auto pare_graph_owner(const MPGraph &graph,
     const size_t num_layers = graph.layers();
     const size_t my_rank = flat_owner;
 
-    std::vector<char> nodes_to_keep(local_index_count, 0);
+    /* The keep set is in the numbering of the layer being swept. The sweep runs against build time, so it enters each
+     * row frame at its end: compacted, that moves the marks of its kept rows back to the frame's rows (ungather), and
+     * the frame's retired rows, which no later layer can have read, start unmarked. A count past the last frame names
+     * no row, so it is capped there; any index it would have admitted stays unmarked. */
+    const frames::FrameSweep sweep(graph.replay_view(), !graph.newest_first());
+    std::vector<char> nodes_to_keep(sweep.width(sweep.store_rows(local_index_count)), 0);
     for (auto idx : nonzero_inds) {
         if (idx < nodes_to_keep.size()) {
             nodes_to_keep[idx] = 1;
@@ -124,20 +130,24 @@ auto pare_graph_owner(const MPGraph &graph,
     // Cross-rank lists are never pruned; the keep-set only has to be right so cos pruning stays exact.
     for (size_t iter = 0; iter < num_layers; ++iter) {
         // Newest layer first, whatever the storage order: a slice stores its layers oldest first in either picture.
+        // `sweep` steps the same layer.
         const size_t layer_idx = graph.newest_first() ? iter : (num_layers - 1 - iter);
         const auto &layer = graph.get_layer(layer_idx);
         const auto lt = layer.traversal();
+        if (const RowFrame *entered = sweep.edge(iter).enter) {
+            frames::ungather<char>(nodes_to_keep, *entered);
+        }
 
         // Order is load-bearing for bit-exact pruning: endpoints kept before the cosine filter.
         mark_cross_rank_endpoints_kept(lt, my_rank, nodes_to_keep);
 
         full_cos_of_layer(layer_idx, full);
         if (filter_layer_cosine_data(full, nodes_to_keep, filtered)) {
-            layers[layer_idx] = Layer(layer.shared_core());
+            layers[layer_idx] = layer.unpruned();
         }
         else {
-            layers[layer_idx] = Layer(layer.shared_core(),
-                                      CosMask{.blocks = {filtered.blocks.begin(), filtered.blocks.end()},
+            layers[layer_idx] =
+                layer.with_pruned_cos(CosMask{.blocks = {filtered.blocks.begin(), filtered.blocks.end()},
                                               .total_count = filtered.total_count});
         }
     }

@@ -51,7 +51,9 @@ monoprop_EXPORT auto evolve_step(VecD &op,
                                  const detail::LayerCosScale &cos_scale,
                                  detail::parallel::Options options = {}) -> void;
 
-/// Forward-evolve `coeffs` through every layer of `graph`, returning this rank's evolved coefficients.
+/// Forward-evolve `coeffs` through every layer of `graph`, returning this rank's evolved coefficients. Across the
+/// graph's row frames (blockwise truncation) the coefficients are moved between numberings, so both `coeffs` and the
+/// result are in the store's final numbering. evolve_step() replays one layer in its frame's own numbering.
 monoprop_EXPORT auto evolve_operator(VecD &&coeffs,
                                      const MPGraphView &graph,
                                      const VecD &params,

@@ -39,7 +39,7 @@ namespace monoprop::detail {
  *
  * \param graph             The owner's graph.
  * \param nonzero_inds      Rows to keep; indices at or past `local_index_count` are ignored.
- * \param local_index_count The owner's row count.
+ * \param local_index_count The owner's row count; a larger count is capped at the rows the graph's last frame keeps.
  * \param schrodinger       The picture; must match `graph.is_schrodinger()`, or std::invalid_argument is thrown.
  * \param flat_owner        This owner's flat routing slot, `rank * T + shard`; never derived from a communicator.
  * \param full_cos_of_layer Writes layer i's full cosine set into its second argument, replacing the contents. The

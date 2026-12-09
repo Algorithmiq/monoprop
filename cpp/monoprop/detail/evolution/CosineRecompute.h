@@ -18,6 +18,10 @@
 // bitmap. A layer's cos = the terms anticommuting with its generator G = the per-word XOR-fold of G's
 // inverted-index columns, with the odd-|G| row_parity(|M|) correction, truncated to the first
 // `scaled_count` indices (the term count after that layer's own inserts, which anticommute with G too).
+// In a compacted row frame (RowFrame) the index no longer holds the frame's own rows, so the fold stops at the
+// frame floor (LayerTraversal::fold_limit()) and the layer's stored own-rows part (own_cos()), frozen when the frame
+// closed, follows it: every index of the fold lies below the floor and every stored one at or above it, so the two
+// in turn visit the set in ascending order, as the one fold over the uncompacted store did.
 // Rows retired by blockwise truncation stay in the index and so in the fold: they are cos-scaled with no
 // effect, as nothing reads them again.
 
@@ -330,10 +334,17 @@ inline auto scale_cos_mask(double *coeff, const CosMask &cos, double cos_val, pa
         }
     });
 }
-inline auto accumulate_cos_mask(double *state, double *ham, const CosMask &cos, double cos_val, double sec_val)
-    -> double {
+/*!
+ * \brief Add `state[i] * ham[i]` over a stored mask to `loc` in ascending index order, then scale ham by `sec_val` and
+ * state by `cos_val` there; returns the sum. A compacted frame's own-rows part continues its fold's sum through `loc`.
+ */
+inline auto accumulate_cos_mask(double *state,
+                                double *ham,
+                                const CosMask &cos,
+                                double cos_val,
+                                double sec_val,
+                                double loc = 0.0) -> double {
     const size_t n = cos.blocks.size();
-    double loc = 0.0;
     for (size_t k = 0; k < n; ++k) {
         const auto [base, bits] = cos.blocks[k];
         for_each_cos_index(base, bits, [&](size_t i) {
@@ -407,14 +418,17 @@ auto full_cos_mask_into(const InvertedIndex<NumModes> &inverted_index,
                         Basis basis,
                         CosMask &out) -> void {
     const auto gen = generator_from_words<NumModes>(layer.generator_words());
-    const auto combined = make_fold_cache<NumModes>(inverted_index, gen, layer.scaled_count(), basis);
+    const auto combined = make_fold_cache<NumModes>(inverted_index, gen, layer.fold_limit(), basis);
     fold_to_cos_mask_into<NumModes>(combined, out);
+    if (const CosMask *own = layer.own_cos(); own != nullptr) {
+        append_cos_mask(out, *own);
+    }
 }
 
 /*!
  * \brief A layer's full cosine set, folded from `inverted_index` and materialized as a mask; the paring input.
  * \param inverted_index The index of the store the layer's rows belong to.
- * \param layer          The layer; its generator words and scaled_count select the fold.
+ * \param layer          The layer; its generator words, fold_limit() and own-rows part select the set.
  * \param basis          The coefficient encoding.
  */
 template <size_t NumModes>
@@ -464,8 +478,9 @@ auto own_rows_cos_mask(const InvertedIndex<NumModes> &inverted_index,
  * \brief Per-layer cosine callbacks replaying `graph` against `inverted_index`.
  *
  * A pared layer replays its stored mask (an empty stored mask replays nothing); every other layer recomputes its
- * fold from the index. The scaling closure captures `options` for its kernels. The closures keep raw pointers into the
- * index and into the layers' stored masks, so they must outlive neither the index nor the graph owning those layers.
+ * fold from the index, then, in a compacted frame, its stored own-rows part. The scaling closure captures `options`
+ * for its kernels. The closures keep raw pointers into the index and into the layers' stored masks, so they must
+ * outlive neither the index nor the graph owning those layers.
  * Row parity words are fetched inside each call, never cached, since they move whenever the store grows. The result is
  * marked CosCallbacks::owner_parallel: the closures touch only this index, these layers and thread-local scratch.
  *
@@ -482,6 +497,7 @@ auto make_cos_callbacks(const InvertedIndex<NumModes> &inverted_index,
     struct LayerCos {
         LazyFold<NumModes> recipe{};       // used iff filtered is null
         const CosMask *filtered = nullptr; // points into a pruned layer's stored cos
+        const CosMask *own = nullptr;      // a compacted frame's own-rows part, after the fold
     };
     auto cache = std::make_shared<std::vector<LayerCos>>();
     cache->reserve(graph.layers());
@@ -491,7 +507,8 @@ auto make_cos_callbacks(const InvertedIndex<NumModes> &inverted_index,
         if (entry.filtered == nullptr) {
             const auto t = layer.traversal();
             const auto gen = generator_from_words<NumModes>(t.generator_words());
-            entry.recipe = make_lazy_fold<NumModes>(inverted_index, gen, t.scaled_count(), basis);
+            entry.recipe = make_lazy_fold<NumModes>(inverted_index, gen, t.fold_limit(), basis);
+            entry.own = t.own_cos();
         }
         cache->push_back(std::move(entry));
     }
@@ -501,9 +518,11 @@ auto make_cos_callbacks(const InvertedIndex<NumModes> &inverted_index,
         const auto &e = (*cache)[i];
         if (e.filtered != nullptr) {
             scale_cos_mask(c, *e.filtered, v, options);
+            return;
         }
-        else {
-            scale_cos_lazy<NumModes>(*sc, e.recipe, c, v, options);
+        scale_cos_lazy<NumModes>(*sc, e.recipe, c, v, options);
+        if (e.own != nullptr) {
+            scale_cos_mask(c, *e.own, v, options);
         }
     };
     LayerCosAccumulate cos_acc = [cache, sc](size_t i, double *s, double *h, double v, double sec) {
@@ -511,7 +530,8 @@ auto make_cos_callbacks(const InvertedIndex<NumModes> &inverted_index,
         if (e.filtered != nullptr) {
             return accumulate_cos_mask(s, h, *e.filtered, v, sec);
         }
-        return accumulate_cos_lazy<NumModes>(*sc, e.recipe, s, h, v, sec);
+        const double folded = accumulate_cos_lazy<NumModes>(*sc, e.recipe, s, h, v, sec);
+        return e.own != nullptr ? accumulate_cos_mask(s, h, *e.own, v, sec, folded) : folded;
     };
     LayerCosIndices cos_inds = [cache, sc](size_t i, std::vector<TermIndex> &out) {
         const auto &e = (*cache)[i];
@@ -520,11 +540,17 @@ auto make_cos_callbacks(const InvertedIndex<NumModes> &inverted_index,
             return;
         }
         cos_indices_lazy<NumModes>(*sc, e.recipe, out);
+        if (e.own != nullptr) {
+            cos_indices_mask(*e.own, out);
+        }
     };
     LayerCosCount cos_count = [cache, sc](size_t i) -> size_t {
         const auto &e = (*cache)[i];
         // A stored mask keeps its set-bit count.
-        return e.filtered != nullptr ? e.filtered->total_count : cos_count_lazy<NumModes>(*sc, e.recipe);
+        if (e.filtered != nullptr) {
+            return e.filtered->total_count;
+        }
+        return cos_count_lazy<NumModes>(*sc, e.recipe) + (e.own != nullptr ? e.own->total_count : 0);
     };
     return {.scale = std::move(cos_scale),
             .accumulate = std::move(cos_acc),

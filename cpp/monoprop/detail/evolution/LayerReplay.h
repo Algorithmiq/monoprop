@@ -38,6 +38,7 @@
 #include "monoprop/MPGraph.h"
 #include "monoprop/TypeAliases.h"
 #include "monoprop/detail/evolution/CosineRecomputeCallbacks.h"
+#include "monoprop/detail/evolution/RowFrameSweep.h"
 
 namespace monoprop {
 
@@ -472,14 +473,18 @@ inline auto reserve_records(CosRecords &records,
 /*!
  * \brief Open `layer_idx`'s slice and fill it from the not-yet-stepped `op`.
  *
- * Called in layer order, so each slice starts where the previous one ended.
+ * Called in layer order, so each slice starts where the previous one ended. `edge` is the row-frame edge the sweep
+ * crossed since the layer below (RowFrameSweep.h): that layer's rotated rows are recorded where `op` now holds them,
+ * and those a frame checkpoint restores are left out.
  */
 inline auto record_pre_layer(CosRecords &records,
                              std::span<const uint8_t> wanted,
                              const MPGraphView &graph,
                              const detail::LayerCosIndices &cos_inds,
                              size_t layer_idx,
-                             const VecD &op) -> void {
+                             const VecD &op,
+                             const frames::Edge &edge,
+                             bool with_build_time) -> void {
     records.offset[layer_idx] = records.values.size();
     const uint8_t want = wanted[layer_idx];
     if (want == 0) {
@@ -488,7 +493,11 @@ inline auto record_pre_layer(CosRecords &records,
     const size_t begin = records.indices.size();
     if ((want & kRecordRotationsBelow) != 0U) {
         const auto below = graph.get_layer_traversal(layer_idx - 1);
-        const auto mark = [&records](size_t, size_t i, auto) { records.indices.push_back(static_cast<TermIndex>(i)); };
+        const auto mark = [&records, &edge, with_build_time](size_t, size_t i, auto) {
+            if (const size_t row = frames::row_across(i, edge, with_build_time); row != frames::row_checkpointed) {
+                records.indices.push_back(static_cast<TermIndex>(row));
+            }
+        };
         for (size_t r = 0; r < below.cross_rank_rank_count(); ++r) {
             below.for_each_cross_rank_sin_recv_range(r, 0, below.cross_rank_sin_recv_size(r), mark);
         }

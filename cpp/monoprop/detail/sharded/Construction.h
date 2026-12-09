@@ -83,7 +83,8 @@
  * so an owner only ever writes its own counts; the destination's resolve scatter then stays serial. Under blockwise
  * truncation the gates inside a block traverse with a pass-all cutoff, and a block's last gate ends with one more
  * checkpointed phase (retire) in which every owner retires the failing unpaired rows its shard gained in the block's
- * earlier gates; an opaque cutoff retires every shard on the primary, as it traverses them.
+ * earlier gates and closes its shard's row frame (close_row_frame); an opaque cutoff retires every shard on the
+ * primary, as it traverses them. Without blocks, the last phase closes the call's rows as one frame.
  *
  * The identity generator skips the exchange phases; with one flat owner there is no cross owner, so only the resolve
  * and consume work is skipped, and same-shard resolution still runs. Row insertion order is therefore cross-owner
@@ -400,7 +401,8 @@ struct OwnerFrame {
     ForwardScratch replay_scratch;        // informed: self sources of the new layer's replay
     PublishedPair replay_published;       // informed: read by partners at P6
     std::optional<SinTrack> sins;         // graph modes under max-sins: this owner's shard counts
-    size_t block_start = 0;               // blockwise: the store size when the current block began
+    size_t block_start = 0;               // graph modes: the store size when the current row frame began
+    size_t block_layers = 0;              // graph modes: the layers appended since then
 
     [[nodiscard]] auto sin_track() const -> const SinTrack * { return sins ? &*sins : nullptr; }
 };
@@ -447,6 +449,26 @@ auto retire_block_rows(MPOperator<NumModes> &op,
         retired.push_back(static_cast<TermIndex>(r));
     }
     op.retire_rows(retired);
+}
+
+/*!
+ * \brief Close the row frame of one shard: its rows [floor, store size) and the graph's `layers` newest layers, which
+ *        built them (RowFrame). Every row keeps its number, so replay moves nothing at the frame's edges.
+ *
+ * \param state  The shard; its graph's `layers` newest layers get the frame.
+ * \param floor  The store size before the frame's first layer was built.
+ * \param layers The number of layers the frame spans.
+ */
+template <size_t NumModes>
+auto close_row_frame(ShardState<NumModes> &state, size_t floor, size_t layers) -> void {
+    auto frame = std::make_shared<RowFrame>();
+    frame->floor = floor;
+    frame->end = state.op.size();
+    MPGraph &graph = state.graph;
+    const size_t total = graph.layers();
+    for (size_t k = 0; k < layers; ++k) {
+        graph.get_layer(graph.newest_first() ? k : total - 1 - k).set_frame(frame, nullptr);
+    }
 }
 
 //! Which gate loop run_gates() executes.
@@ -630,6 +652,7 @@ auto run_gates(parallel::Options options,
                                                                             parallel::serial);
                         auto &entry = seed_job.owners[t];
                         entry.coeffs = &frame.informed;
+                        entry.input = &own.op.current_picture(schrodinger);
                         entry.graph = &*frame.seed_view;
                         entry.callbacks = &frame.seed_callbacks;
                     }
@@ -879,6 +902,7 @@ auto run_gates(parallel::Options options,
                         work.core = work.engine->finish(std::move(work.scan.cos_all), &work.cos);
                         stamp_layer_metadata<NumModes>(*work.core, gen, own.op);
                         append(own, work.core, idx);
+                        ++frame.block_layers;
                         // After the inserts, before the new layer's endpoints are read.
                         own.op.extend_from_current_picture(*frame.coeffs, schrodinger);
                         const double build_angle = angles[idx];
@@ -900,6 +924,7 @@ auto run_gates(parallel::Options options,
                         auto storage = work.engine->finish(std::move(work.scan.cos_all), nullptr);
                         stamp_layer_metadata<NumModes>(*storage, gen, own.op);
                         append(own, std::move(storage), idx);
+                        ++frame.block_layers;
                     }
                 })) {
                 return;
@@ -939,18 +964,21 @@ auto run_gates(parallel::Options options,
             /* The block-end sweep, after the gate's last checkpoint: informed construction rescues by the coefficients
              * the new layer's replay has just evolved. The last gate kept the structural cutoff, so only the rows of
              * the block's earlier gates, [block_start, this gate's combined_size), need it. Each owner sweeps its own
-             * shard; an opaque cutoff sweeps every shard on the primary, as the traversal does. */
+             * shard and closes its row frame; an opaque cutoff sweeps every shard on the primary, as the traversal
+             * does. */
             if (blockwise && block_end) {
                 const auto retire = [&](size_t s) {
                     Frame &f = *frames[s];
-                    MPOperator<NumModes> &op = shards[s]->op;
-                    retire_block_rows<NumModes>(op,
+                    ShardState<NumModes> &state = *shards[s];
+                    retire_block_rows<NumModes>(state.op,
                                                 f.block_start,
                                                 f.work->scan.combined_size,
                                                 ctx.cutoff_fn,
                                                 ctx.upper_atol,
                                                 Informed ? f.coeffs : nullptr);
-                    f.block_start = op.size();
+                    close_row_frame<NumModes>(state, f.block_start, f.block_layers);
+                    f.block_start = state.op.size();
+                    f.block_layers = 0;
                 };
                 const bool swept = owner_traversal ? phase(failure, t, [&] { retire(t); }) : exclusive_phase([&] {
                     for (size_t s = 0; s < threads; ++s) {
@@ -966,6 +994,12 @@ auto run_gates(parallel::Options options,
         // The last phase: its decision ends the sequence either way.
         static_cast<void>(phase(failure, t, [&] {
             frame.work.reset();
+            if constexpr (!Fused) {
+                // Without blocks the call's layers form one row frame.
+                if (!blockwise) {
+                    close_row_frame<NumModes>(own, frame.block_start, frame.block_layers);
+                }
+            }
             own.op.warm_caches(schrodinger);
             if (own.op.slack_copy_bytes() < small_slack_copy_bytes) {
                 own.op.release_slack();

@@ -45,6 +45,7 @@
 #include <cassert>
 #include <cstddef>
 #include <limits>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -92,6 +93,9 @@ public:
     //! Whether the sweep runs with build time.
     [[nodiscard]] auto with_build_time() const -> bool { return with_build_time_; }
 
+    //! The number of steps L.
+    [[nodiscard]] auto layers() const -> size_t { return graph_.layers(); }
+
     /*!
      * \brief The size a working vector needs, for a store of `rows` rows.
      *
@@ -103,6 +107,9 @@ public:
         assert(!active_ || rows <= kept_end_);
         return std::max(rows, max_end_);
     }
+
+    //! `rows` capped at the last frame's kept_end(): no row lies past it, so a count beyond names nothing.
+    [[nodiscard]] auto store_rows(size_t rows) const -> size_t { return active_ ? std::min(rows, kept_end_) : rows; }
 
     //! Rows below this are in no frame (the store size when none is framed).
     [[nodiscard]] auto first_floor(size_t rows) const -> size_t { return active_ ? first_floor_ : rows; }
@@ -373,6 +380,108 @@ inline auto finish_sweep(VecD &x, const FrameSweep &sweep, size_t rows, std::spa
 }
 
 /*!
+ * \brief One sweep of a working vector across its frames' edges, with the buffers it keeps between sweeps: a caller
+ *        holding it across calls reuses their capacity.
+ *
+ * begin() sizes the vector; cross(p) crosses edge p, before step p and once more after the last step (p = L). Then
+ * result() is the swept vector in the final numbering, and take_result() moves it into the working vector at its own
+ * length. A sweep begun with `save` (the gradient's forward pass) also saves the frames it leaves, and leaves the
+ * working vector at its width for the reverse pass, which begin_reverse() and cross_reverse() take back across the
+ * same edges. With no frames every call leaves the vectors as they are.
+ */
+class SweepState {
+public:
+    /*!
+     * \param frames The sweep's edges.
+     * \param x      The working vector, a copy of `in`; resized to the frames' width.
+     * \param in     The sweep's input, in the final numbering; must outlive the sweep. Only inject reads it, and only
+     *               with build time.
+     * \param save   Whether to save the frames left, for a reverse pass.
+     */
+    auto begin(const FrameSweep &frames, VecD &x, std::span<const double> in, bool save) -> void {
+        frames_.emplace(frames);
+        in_ = in;
+        rows_ = x.size();
+        save_ = save;
+        saved_.clear();
+        if (frames.active()) {
+            x.resize(frames.width(rows_), 0.0);
+            out_.assign(frames.with_build_time() ? 0 : rows_, 0.0);
+        }
+    }
+
+    //! The sweep's edges; valid after begin().
+    [[nodiscard]] auto frames() const -> const FrameSweep & { return *frames_; }
+
+    //! Cross edge `p` (0 <= p <= L) of `x`, the working vector; returns the edge crossed.
+    auto cross(VecD &x, size_t p) -> Edge {
+        const FrameSweep &frames = *frames_;
+        if (!frames.active()) {
+            return {};
+        }
+        const Edge edge = frames.edge(p);
+        cross_edge(x, edge, frames.with_build_time(), in_, out_, save_ ? &saved_ : nullptr);
+        if (p == frames.layers() && !frames.with_build_time()) {
+            finish_sweep(x, frames, rows_, out_);
+        }
+        return edge;
+    }
+
+    //! After cross(L): the swept vector in the final numbering, `x` or, against build time, the sweep's output.
+    [[nodiscard]] auto result(const VecD &x) const -> const VecD & { return ejects() ? out_ : x; }
+
+    //! After cross(L): `x` becomes result(), at its own length.
+    auto take_result(VecD &x) -> void {
+        if (ejects()) {
+            std::swap(x, out_);
+        }
+        else if (frames_->active()) {
+            x.resize(rows_);
+        }
+    }
+
+    //! The reverse pass's state input is `state`, in the final numbering; `state` is resized to the frames' width.
+    auto begin_reverse(VecD &state) -> void {
+        if (!frames_->active()) {
+            return;
+        }
+        if (ejects()) {
+            state_in_ = state;
+        }
+        state.resize(frames_->width(state.size()), 0.0);
+    }
+
+    /*!
+     * \brief Cross the reverse pass's edge `j` (0 <= j < L), before its step j, which undoes forward step L - 1 - j:
+     *        forward edge L - j backwards.
+     */
+    auto cross_reverse(VecD &op, VecD &state, size_t j) -> void {
+        const FrameSweep &frames = *frames_;
+        if (!frames.active()) {
+            return;
+        }
+        const Edge forward = frames.edge(frames.layers() - j);
+        cross_reverse_edge(op,
+                           state,
+                           {.leave = forward.enter, .enter = forward.leave},
+                           frames.with_build_time(),
+                           state_in_,
+                           saved_);
+    }
+
+private:
+    [[nodiscard]] auto ejects() const -> bool { return frames_->active() && !frames_->with_build_time(); }
+
+    std::optional<FrameSweep> frames_; //!< The sweep's edges, set by begin().
+    std::span<const double> in_;       //!< The sweep's input, in the final numbering; read only by inject.
+    size_t rows_ = 0;                  //!< The store's rows, the length of the input and the result.
+    bool save_ = false;                //!< Whether the forward sweep saves the frames it leaves.
+    VecD out_;                         //!< Against build time: the result, in the final numbering.
+    FrameCheckpoints saved_;           //!< The frames the forward sweep left, for the reverse pass.
+    VecD state_in_;                    //!< The reverse pass's state input, when it injects frames.
+};
+
+/*!
  * \brief A plain sweep of `coeffs` over `graph`: `step(coeffs, p)` steps the sweep's p-th layer (view layer p, or
  *        L - 1 - p with `down_view`), with every frame edge crossed in between. `coeffs` comes in and goes out in the
  *        final numbering, at its own length; a graph with no frames is stepped as is.
@@ -381,25 +490,17 @@ template <class Step>
 auto sweep(VecD coeffs, const MPGraphView &graph, bool down_view, Step &&step) -> VecD {
     const size_t layers = graph.layers();
     const FrameSweep frames(graph, down_view);
-    if (!frames.active()) {
-        for (size_t p = 0; p < layers; ++p) {
-            step(coeffs, p);
-        }
-        return coeffs;
-    }
-    const size_t rows = coeffs.size();
-    const bool with_time = frames.with_build_time();
     // Only inject reads the input, and only with build time.
-    const VecD in = with_time ? coeffs : VecD{};
-    coeffs.resize(frames.width(rows), 0.0);
-    VecD out(with_time ? 0 : rows, 0.0);
+    const VecD in = frames.active() && frames.with_build_time() ? coeffs : VecD{};
+    SweepState state;
+    state.begin(frames, coeffs, in, false);
     for (size_t p = 0; p < layers; ++p) {
-        cross_edge(coeffs, frames.edge(p), with_time, in, out);
+        state.cross(coeffs, p);
         step(coeffs, p);
     }
-    cross_edge(coeffs, frames.edge(layers), with_time, in, out);
-    finish_sweep(coeffs, frames, rows, out);
-    return with_time ? std::move(coeffs) : std::move(out);
+    state.cross(coeffs, layers);
+    state.take_result(coeffs);
+    return coeffs;
 }
 
 } // namespace monoprop::detail::frames
