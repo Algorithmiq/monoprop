@@ -115,7 +115,7 @@ auto MPGraph::storage_memory_usage() const -> GraphMemoryBreakdown {
     std::unordered_set<const LayerCore *> seen_storage;
     std::unordered_set<const void *> seen_shared;
     const auto mask_bytes = [](const CosMask &cos) {
-        return cos.blocks.capacity() * sizeof(std::pair<size_t, uint64_t>);
+        return cos.blocks.capacity() * sizeof(decltype(cos.blocks)::value_type);
     };
     for (auto it = active_begin_iterator(); it != active_end_iterator(); ++it) {
         if (const auto storage = it->shared_core(); storage != nullptr && seen_storage.insert(storage.get()).second) {

@@ -483,8 +483,8 @@ inline auto record_pre_layer(CosRecords &records,
                              const detail::LayerCosIndices &cos_inds,
                              size_t layer_idx,
                              const VecD &op,
-                             const frames::Edge &edge = {},
-                             bool with_build_time = true) -> void {
+                             const frames::Edge &edge,
+                             bool with_build_time) -> void {
     records.offset[layer_idx] = records.values.size();
     const uint8_t want = wanted[layer_idx];
     if (want == 0) {
