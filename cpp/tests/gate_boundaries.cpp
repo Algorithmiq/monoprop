@@ -379,18 +379,17 @@ BOOST_AUTO_TEST_CASE(blockwise_truncation_compacts_retired_rows) {
                 // Each layer reads rows of its own numbering: below its frame's end.
                 const auto lt = layer.traversal();
                 BOOST_TEST(lt.scaled_count() <= frame->end);
-                const auto cos = detail::full_cos_mask<kBlockModes>(op.inverted_index(), lt, Basis::Majorana);
-                for (const auto &[base, bits] : cos.blocks) {
-                    detail::for_each_cos_index(base, bits, [&](size_t r) { BOOST_TEST(r < frame->end); });
-                }
+                std::vector<TermIndex> cos;
+                detail::cos_indices_mask(detail::full_cos_mask<kBlockModes>(op.inverted_index(), lt, Basis::Majorana),
+                                         cos);
+                BOOST_TEST(std::ranges::all_of(cos, [&](size_t r) { return r < frame->end; }));
                 BOOST_TEST((layer.own_cos() != nullptr) == frame->compacted);
                 if (const CosMask *own = layer.own_cos()) {
-                    for (const auto &[base, bits] : own->blocks) {
-                        detail::for_each_cos_index(base, bits, [&](size_t r) {
-                            BOOST_TEST(r >= frame->floor);
-                            BOOST_TEST(r < lt.scaled_count());
-                        });
-                    }
+                    std::vector<TermIndex> own_rows;
+                    detail::cos_indices_mask(*own, own_rows);
+                    BOOST_TEST(std::ranges::all_of(own_rows, [&](size_t r) {
+                        return r >= frame->floor && r < lt.scaled_count();
+                    }));
                 }
             }
             BOOST_TEST_REQUIRE(frames.size() == 2u);

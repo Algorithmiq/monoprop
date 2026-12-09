@@ -203,6 +203,14 @@ struct RowFrame final {
 };
 
 /*!
+ * \brief The number of `survivors` (ascending) below `row`: where survivor `row` lands, relative to its frame's floor.
+ */
+[[nodiscard]] inline auto survivors_below(std::span<const TermIndex> survivors, size_t row) -> size_t {
+    const auto it = std::ranges::lower_bound(survivors, row, {}, [](TermIndex r) { return size_t{r}; });
+    return static_cast<size_t>(it - survivors.begin());
+}
+
+/*!
  * \brief The move a compacted RowFrame makes on a row-indexed vector: `x[floor + k] = x[survivors[k]]` for each k.
  *
  * Ascending: survivor k's source is at or above floor + k, which earlier moves have already read.
