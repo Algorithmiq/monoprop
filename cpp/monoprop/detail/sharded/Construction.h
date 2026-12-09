@@ -451,9 +451,13 @@ auto retire_block_rows(MPOperator<NumModes> &op,
     op.retire_rows(retired);
 }
 
-/*
- * Close the row frame of one shard: its rows [floor, store size) and the graph's `layers` newest layers, which built
- * them (RowFrame). Every row keeps its number, so replay moves nothing at the frame's edges.
+/*!
+ * \brief Close the row frame of one shard: its rows [floor, store size) and the graph's `layers` newest layers, which
+ *        built them (RowFrame). Every row keeps its number, so replay moves nothing at the frame's edges.
+ *
+ * \param state  The shard; its graph's `layers` newest layers get the frame.
+ * \param floor  The store size before the frame's first layer was built.
+ * \param layers The number of layers the frame spans.
  */
 template <size_t NumModes>
 auto close_row_frame(ShardState<NumModes> &state, size_t floor, size_t layers) -> void {
