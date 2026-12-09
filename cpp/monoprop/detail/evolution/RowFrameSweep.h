@@ -428,11 +428,11 @@ public:
     }
 
     //! After cross(L): the swept vector in the final numbering, `x` or, against build time, the sweep's output.
-    [[nodiscard]] auto result(const VecD &x) const -> const VecD & { return ejects_() ? out_ : x; }
+    [[nodiscard]] auto result(const VecD &x) const -> const VecD & { return ejects() ? out_ : x; }
 
     //! After cross(L): `x` becomes result(), at its own length.
     auto take_result(VecD &x) -> void {
-        if (ejects_()) {
+        if (ejects()) {
             std::swap(x, out_);
         }
         else if (frames_->active()) {
@@ -445,7 +445,7 @@ public:
         if (!frames_->active()) {
             return;
         }
-        if (ejects_()) {
+        if (ejects()) {
             state_in_ = state;
         }
         state.resize(frames_->width(state.size()), 0.0);
@@ -470,15 +470,15 @@ public:
     }
 
 private:
-    [[nodiscard]] auto ejects_() const -> bool { return frames_->active() && !frames_->with_build_time(); }
+    [[nodiscard]] auto ejects() const -> bool { return frames_->active() && !frames_->with_build_time(); }
 
-    std::optional<FrameSweep> frames_;
-    std::span<const double> in_;
-    size_t rows_ = 0; //!< The store's rows, the length of the input and the result.
-    bool save_ = false;
-    VecD out_;               //!< Against build time: the result, in the final numbering.
-    FrameCheckpoints saved_; //!< The frames the forward sweep left, for the reverse pass.
-    VecD state_in_;          //!< The reverse pass's state input, when it injects frames.
+    std::optional<FrameSweep> frames_; //!< The sweep's edges, set by begin().
+    std::span<const double> in_;       //!< The sweep's input, in the final numbering; read only by inject.
+    size_t rows_ = 0;                  //!< The store's rows, the length of the input and the result.
+    bool save_ = false;                //!< Whether the forward sweep saves the frames it leaves.
+    VecD out_;                         //!< Against build time: the result, in the final numbering.
+    FrameCheckpoints saved_;           //!< The frames the forward sweep left, for the reverse pass.
+    VecD state_in_;                    //!< The reverse pass's state input, when it injects frames.
 };
 
 /*!

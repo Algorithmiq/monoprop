@@ -113,7 +113,7 @@ auto MPGraph::storage_memory_usage() const -> GraphMemoryBreakdown {
     breakdown.layer_descriptor_bytes = layers_.capacity() * sizeof(Layer);
 
     std::unordered_set<const LayerCore *> seen_storage;
-    std::unordered_set<const void *> seen_shared;
+    std::unordered_set<const RowFrame *> seen_frames;
     const auto mask_bytes = [](const CosMask &cos) {
         return cos.blocks.capacity() * sizeof(decltype(cos.blocks)::value_type);
     };
@@ -125,11 +125,11 @@ auto MPGraph::storage_memory_usage() const -> GraphMemoryBreakdown {
         if (const CosMask *cos = it->pruned_cos(); cos != nullptr) {
             breakdown.cos_data_bytes += mask_bytes(*cos);
         }
-        // Own-rows parts and frames are shared between a graph and its pared copies, so each counts once.
-        if (const CosMask *own = it->own_cos(); own != nullptr && seen_shared.insert(own).second) {
+        // Each layer owns its own-rows part; within this graph only the frame is shared, by every layer of its stretch.
+        if (const CosMask *own = it->own_cos(); own != nullptr) {
             breakdown.cos_data_bytes += mask_bytes(*own);
         }
-        if (const RowFrame *frame = it->frame(); frame != nullptr && seen_shared.insert(frame).second) {
+        if (const RowFrame *frame = it->frame(); frame != nullptr && seen_frames.insert(frame).second) {
             breakdown.row_frame_bytes += sizeof(RowFrame) + (frame->survivors.capacity() * sizeof(TermIndex));
         }
     }
