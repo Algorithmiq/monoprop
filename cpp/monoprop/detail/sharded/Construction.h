@@ -83,7 +83,7 @@
  * over-limit miss and answers with the target's pre-gate count, and the source merges that answer when it consumes it,
  * so an owner only ever writes its own counts; the destination's resolve scatter then stays serial. Under blockwise
  * truncation the gates inside a block traverse with a pass-all cutoff, and a block's last gate ends with one more
- * checkpointed phase in which every owner closes its shard's row frame (close_row_frame): it retires the failing
+ * checkpointed phase in which every owner closes its shard's row frame (close_block_frame): it retires the failing
  * unpaired rows the block's earlier gates created and compacts the survivors over them; an opaque cutoff closes every
  * shard on the primary, as it traverses them. Without blocks, the last phase closes the call's rows as one frame that
  * keeps them all.
@@ -419,77 +419,117 @@ auto pass_all_cutoff_fn() -> const CutoffFn<NumModes> & {
     return fn;
 }
 
-/*!
- * \brief Close the row frame of one shard: its rows [floor, store size) and the graph's `layers` newest layers, which
- *        built them (RowFrame).
- *
- * With `cutoff_fn`, a block end, the frame first retires every row that is unpaired, fails the cutoff and is not
- * rescued by `upper_atol` on `coeffs`; without it, every row stays. Once the shard has compacted a block, the layers
- * get the frame: a compacted one also freezes each layer's own-rows cosine part, then removes the retired rows and
- * moves the survivors down, `coeffs` with them. Rows are owner-local, so this needs no communication; it evaluates
- * `cutoff_fn`, so an opaque predicate needs the exclusive phase.
- *
- * \param state      The shard; its graph's `layers` newest layers get the frame.
- * \param floor      The store size before the frame's first layer was built.
- * \param layers     The number of layers the frame spans.
- * \param cutoff_fn  The block's cutoff, or null when the frame retires nothing.
- * \param upper_atol Rescues a row whose `coeffs` magnitude reaches it; none: no rescue.
- * \param coeffs     The shard's coefficients, compacted with the rows; null: no rescue and nothing to move.
- * \param basis      The basis the own-rows cosine parts are computed in.
+/*
+ * The block-end sweep on one shard: the rows of [first, last) that are unpaired, fail `cutoff_fn` and are not rescued
+ * by `upper_atol` on `coeffs` (null: no rescue), ascending. Rows are owner-local, so the sweep needs no communication.
+ * Evaluates `cutoff_fn`, so an opaque predicate needs the exclusive phase.
  */
 template <size_t NumModes>
-auto close_row_frame(ShardState<NumModes> &state,
-                     size_t floor,
-                     size_t layers,
-                     const CutoffFn<NumModes> *cutoff_fn,
-                     std::optional<double> upper_atol,
-                     VecD *coeffs,
-                     Basis basis) -> void {
-    MPOperator<NumModes> &op = state.op;
-    const size_t end = op.size();
-    std::vector<TermIndex> survivors;
+auto block_retired_rows(const MPOperator<NumModes> &op,
+                        size_t first,
+                        size_t last,
+                        const CutoffFn<NumModes> &cutoff_fn,
+                        std::optional<double> upper_atol,
+                        const VecD *coeffs) -> std::vector<TermIndex> {
     std::vector<TermIndex> retired;
-    if (cutoff_fn != nullptr && floor < end) {
-        const CutoffEvaluator<NumModes> cutoff_eval{*cutoff_fn};
-        const auto even_mask = monoprop::even_bits<2 * NumModes, LSb0>();
-        for (size_t r = floor; r < end; ++r) {
-            const auto mono = op.store->row(r);
-            // Paired in the native basis is what scores against the reference state; a basis_change cutoff could
-            // otherwise fail such a row.
-            const bool keep = monoprop::is_paired<NumModes>(mono, even_mask) || cutoff_eval(mono)
-                              || (coeffs != nullptr && upper_atol.has_value() && r < coeffs->size()
-                                  && std::abs((*coeffs)[r]) >= *upper_atol);
-            (keep ? survivors : retired).push_back(static_cast<TermIndex>(r));
-        }
+    if (first >= last) {
+        return retired;
     }
-    const bool compacts = !retired.empty();
-    if (!compacts && !op.compacted()) {
-        return; // no layer before this one renumbered a row: the frame changes nothing
+    const CutoffEvaluator<NumModes> cutoff_eval{cutoff_fn};
+    const auto even_mask = monoprop::even_bits<2 * NumModes, LSb0>();
+    for (size_t r = first; r < last; ++r) {
+        const auto mono = op.store->row(r);
+        // Paired in the native basis is what scores against the reference state; a basis_change cutoff could
+        // otherwise fail such a row.
+        if (monoprop::is_paired<NumModes>(mono, even_mask) || cutoff_eval(mono)) {
+            continue;
+        }
+        if (coeffs != nullptr && upper_atol.has_value() && r < coeffs->size()
+            && std::abs((*coeffs)[r]) >= *upper_atol) {
+            continue;
+        }
+        retired.push_back(static_cast<TermIndex>(r));
+    }
+    return retired;
+}
+
+/*!
+ * \brief Close the row frame of one shard that keeps every row: its rows [floor, store size) and the graph's `layers`
+ *        newest layers, which built them (RowFrame).
+ *
+ * The layers get the frame only once the shard has compacted a block: before that no row was renumbered, and replay
+ * sweeps unframed layers as one stretch.
+ *
+ * \param state  The shard; its graph's `layers` newest layers get the frame.
+ * \param floor  The store size before the frame's first layer was built.
+ * \param layers The number of layers the frame spans.
+ */
+template <size_t NumModes>
+auto close_row_frame(ShardState<NumModes> &state, size_t floor, size_t layers) -> void {
+    if (!state.op.compacted()) {
+        return;
     }
     auto frame = std::make_shared<RowFrame>();
     frame->floor = floor;
-    frame->end = end;
-    frame->compacted = compacts;
-    if (compacts) {
-        frame->survivors = std::move(survivors);
+    frame->end = state.op.size();
+    MPGraph &graph = state.graph;
+    const size_t total = graph.layers();
+    for (size_t k = 0; k < layers; ++k) {
+        graph.get_layer(graph.newest_first() ? k : total - 1 - k).set_frame(frame, nullptr);
+    }
+}
+
+/*!
+ * \brief Close the row frame of one shard at a block end, removing `retired` (block_retired_rows()) and moving the
+ *        block's other rows down over them, `coeffs` with them; with nothing retired, close_row_frame().
+ *
+ * Each layer of a compacted frame also freezes its own-rows cosine part, which needs the uncompacted inverted index,
+ * so it is computed before the rows move.
+ *
+ * \param state   The shard; its graph's `layers` newest layers get the frame.
+ * \param floor   The store size before the frame's first layer was built.
+ * \param layers  The number of layers the frame spans.
+ * \param retired The rows to remove, ascending, within [floor, store size).
+ * \param coeffs  A coefficient vector the operator does not own, moved with the rows; null: none.
+ * \param basis   The basis the own-rows cosine parts are computed in.
+ */
+template <size_t NumModes>
+auto close_block_frame(ShardState<NumModes> &state,
+                       size_t floor,
+                       size_t layers,
+                       std::span<const TermIndex> retired,
+                       VecD *coeffs,
+                       Basis basis) -> void {
+    if (retired.empty()) {
+        close_row_frame(state, floor, layers);
+        return;
+    }
+    MPOperator<NumModes> &op = state.op;
+    auto frame = std::make_shared<RowFrame>();
+    frame->floor = floor;
+    frame->end = op.size();
+    frame->compacted = true;
+    frame->survivors.reserve(frame->end - floor - retired.size());
+    for (size_t r = floor, k = 0; r < frame->end; ++r) {
+        if (k < retired.size() && size_t{retired[k]} == r) {
+            ++k;
+        }
+        else {
+            frame->survivors.push_back(static_cast<TermIndex>(r));
+        }
     }
     MPGraph &graph = state.graph;
     const size_t total = graph.layers();
     for (size_t k = 0; k < layers; ++k) {
         Layer &layer = graph.get_layer(graph.newest_first() ? k : total - 1 - k);
-        std::shared_ptr<const CosMask> own;
-        if (compacts) {
-            own = std::make_shared<const CosMask>(
-                own_rows_cos_mask<NumModes>(op.inverted_index(), layer.traversal(), basis, floor));
-        }
-        layer.set_frame(frame, std::move(own));
+        layer.set_frame(frame,
+                        std::make_shared<const CosMask>(
+                            own_rows_cos_mask<NumModes>(op.inverted_index(), layer.traversal(), basis, floor)));
     }
-    if (compacts) {
-        if (coeffs != nullptr) {
-            compact_row_values(*coeffs, floor, frame->survivors);
-        }
-        op.compact_block(floor, frame->survivors, retired);
+    if (coeffs != nullptr) {
+        compact_row_values(*coeffs, floor, frame->survivors);
     }
+    op.compact_block(floor, frame->survivors, retired);
 }
 
 //! Which gate loop run_gates() executes.
@@ -991,13 +1031,14 @@ auto run_gates(parallel::Options options,
                 const auto close = [&](size_t s) {
                     Frame &f = *frames[s];
                     ShardState<NumModes> &state = *shards[s];
-                    close_row_frame<NumModes>(state,
-                                              f.block_start,
-                                              f.block_layers,
-                                              &ctx.cutoff_fn,
-                                              ctx.upper_atol,
-                                              Informed ? f.coeffs : nullptr,
-                                              ctx.basis);
+                    VecD *const coeffs = Informed ? f.coeffs : nullptr;
+                    const std::vector<TermIndex> retired = block_retired_rows<NumModes>(state.op,
+                                                                                        f.block_start,
+                                                                                        f.work->scan.combined_size,
+                                                                                        ctx.cutoff_fn,
+                                                                                        ctx.upper_atol,
+                                                                                        coeffs);
+                    close_block_frame<NumModes>(state, f.block_start, f.block_layers, retired, coeffs, ctx.basis);
                     f.block_start = state.op.size();
                     f.block_layers = 0;
                 };
@@ -1018,13 +1059,7 @@ auto run_gates(parallel::Options options,
             if constexpr (!Fused) {
                 // Without blocks the call's layers form one row frame, which keeps every row.
                 if (!blockwise) {
-                    close_row_frame<NumModes>(own,
-                                              frame.block_start,
-                                              frame.block_layers,
-                                              nullptr,
-                                              std::nullopt,
-                                              nullptr,
-                                              ctx.basis);
+                    close_row_frame<NumModes>(own, frame.block_start, frame.block_layers);
                 }
             }
             own.op.warm_caches(schrodinger);

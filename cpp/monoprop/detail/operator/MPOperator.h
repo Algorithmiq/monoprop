@@ -54,8 +54,7 @@ auto compact_row_values(std::vector<T> &v, size_t floor, std::span<const TermInd
         return;
     }
     // The survivors inside `v`; the rest are implicit zeros, as are the rows they would move to.
-    const auto present = std::ranges::lower_bound(survivors, v.size(), {}, [](TermIndex r) { return size_t{r}; });
-    const auto kept = static_cast<size_t>(present - survivors.begin());
+    const size_t kept = survivors_below(survivors, v.size());
     move_survivors_down(std::span<T>(v), floor, survivors.first(kept));
     v.resize(floor + kept);
 }
@@ -154,11 +153,10 @@ struct MPOperator {
     // Set once at propagator construction.
     Basis basis{Basis::Majorana};
     mutable std::optional<InvertedIndex<NumModes>> inverted_index_{std::nullopt};
-    // Rows blockwise truncation has removed (compact_block()), over the operator's life: a diagnostic.
+    /* Rows blockwise truncation has removed (compact_block()), over the operator's life. Once nonzero, a later
+     * block's rows reuse numbers that the closed blocks' layers gave to other rows, so every later stretch of layers
+     * gets a row frame (RowFrame). */
     size_t retired_count_{0uz};
-    /* Whether compact_block() has removed a row. From then on a later block's rows reuse numbers that the closed
-     * blocks' layers gave to other rows, so every later stretch of layers gets a row frame (RowFrame). */
-    bool compacted_{false};
     /* Max-sins truncation: per row, the fewest sine factors on any path that reached it (see SinTrack).
      * Empty while the propagator has no max_sins; once set, every build layer first pads it to the store
      * with 0, so a row that predates tracking counts as unsined. */
@@ -181,7 +179,6 @@ struct MPOperator {
           basis(other.basis),
           inverted_index_(other.inverted_index_),
           retired_count_(other.retired_count_),
-          compacted_(other.compacted_),
           sin_counts_(other.sin_counts_) {}
 
     auto size() const -> size_t { return store->size(); }
@@ -189,20 +186,18 @@ struct MPOperator {
     /*! @brief Closes the truncation block of rows [floor, size()): removes `retired` and moves the block's other
      *  rows, `survivors`, down to floor, floor + 1, ... in order (a compacted RowFrame).
      *
-     *  `survivors` and `retired` partition [floor, size()), each ascending. Callers retire live, unpaired rows
-     *  only. A paired row scores against the reference state, so retiring one would leave its last value in every
+     *  `survivors` and `retired`, non-empty, partition [floor, size()), each ascending. Callers retire live, unpaired
+     * rows only. A paired row scores against the reference state, so retiring one would leave its last value in every
      *  later expectation value. A retired row must also carry no observable weight, which holds for rows the
      *  current build created: Heisenberg only weighs rows that predate the build, and Schrödinger, which contracts
      *  the observable against unpaired rows too, resolves its terms (get_operator()) only once the build's gate
-     *  loop is done -- by lookup, so onto the regenerated row, or none. Every row-indexed vector moves with its rows:
-     *  the store and its lookup, the inverted index, the coefficients, the sparse and dense state and the sine
-     *  counts. A vector shorter than the store keeps its implicit tail.
+     *  loop is done -- by lookup, so onto the regenerated row, or none. Every row-indexed vector the operator owns
+     *  moves with its rows: the store and its lookup, the inverted index, op_coeffs and state_coeffs, the sparse and
+     *  dense state and the sine counts; a caller moves its own (compact_row_values()). A vector shorter than the store
+     *  keeps its implicit tail.
      */
     auto compact_block(size_t floor, std::span<const TermIndex> survivors, std::span<const TermIndex> retired) -> void {
-        assert(floor + survivors.size() + retired.size() == size());
-        if (retired.empty()) {
-            return;
-        }
+        assert(!retired.empty() && floor + survivors.size() + retired.size() == size());
         for (const TermIndex r : retired) {
             assert(r >= op_coeffs.size() || op_coeffs[r] == 0.0);
             store->erase_row(r);
@@ -216,28 +211,23 @@ struct MPOperator {
         compact_row_values(state_coeffs, floor, survivors);
         compact_row_values(sin_counts_, floor, survivors);
         // Scored rows are paired, and a paired row is never retired: each one at or above floor survives.
-        const auto new_row = [floor, survivors](size_t row) {
-            const auto it = std::ranges::lower_bound(survivors, row, {}, [](TermIndex r) { return size_t{r}; });
-            return floor + static_cast<size_t>(it - survivors.begin());
-        };
         for (TermIndex &row : state_rows_) {
             if (row >= floor) {
                 assert(std::ranges::binary_search(survivors, row));
-                row = static_cast<TermIndex>(new_row(row));
+                row = static_cast<TermIndex>(floor + survivors_below(survivors, row));
             }
         }
         if (state_scored_rows_ > floor) {
-            state_scored_rows_ = new_row(state_scored_rows_);
+            state_scored_rows_ = floor + survivors_below(survivors, state_scored_rows_);
         }
         retired_count_ += retired.size();
-        compacted_ = true;
     }
 
     /*! @brief Number of rows removed by compact_block() over the operator's life. */
     [[nodiscard]] auto retired_count() const -> size_t { return retired_count_; }
 
     /*! @brief Whether compact_block() has removed a row. */
-    [[nodiscard]] auto compacted() const -> bool { return compacted_; }
+    [[nodiscard]] auto compacted() const -> bool { return retired_count_ > 0; }
 
     // Does not keep the lazy inverted index in sync: appends happen during setup, before the index is
     // first materialized, so a later append just makes inverted_index() rebuild via its staleness guard.
