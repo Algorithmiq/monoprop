@@ -158,11 +158,11 @@ inline auto row_across(size_t row, const Edge &edge, bool with_build_time) -> si
         if (left == nullptr || !left->compacted || row < left->floor) {
             return row;
         }
-        const auto it = std::ranges::lower_bound(left->survivors, row, {}, [](TermIndex r) { return size_t{r}; });
-        if (it == left->survivors.end() || size_t{*it} != row) {
+        const size_t k = survivors_below(left->survivors, row);
+        if (k == left->survivors.size() || size_t{left->survivors[k]} != row) {
             return row_checkpointed;
         }
-        return static_cast<size_t>(left->floor) + static_cast<size_t>(it - left->survivors.begin());
+        return static_cast<size_t>(left->floor) + k;
     }
     if (edge.leave != nullptr && row >= edge.leave->floor) {
         return row_checkpointed;

@@ -54,8 +54,7 @@ auto compact_row_values(std::vector<T> &v, size_t floor, std::span<const TermInd
         return;
     }
     // The survivors inside `v`; the rest are implicit zeros, as are the rows they would move to.
-    const auto present = std::ranges::lower_bound(survivors, v.size(), {}, [](TermIndex r) { return size_t{r}; });
-    const auto kept = static_cast<size_t>(present - survivors.begin());
+    const size_t kept = survivors_below(survivors, v.size());
     move_survivors_down(std::span<T>(v), floor, survivors.first(kept));
     v.resize(floor + kept);
 }
@@ -154,16 +153,13 @@ struct MPOperator {
     // Set once at propagator construction.
     Basis basis{Basis::Majorana};
     mutable std::optional<InvertedIndex<NumModes>> inverted_index_{std::nullopt};
-    /* Retired rows (blockwise truncation), one bit per row, word-aligned like the inverted index. A
-     * retired row stays in the store and the inverted index -- replay's cosine fold of the layers where it
-     * was still live must keep scaling it -- but is unhooked from the lookup and masked out of the build
-     * scan, so it never again sources or receives a sine. Empty until the first retirement; rows past its
-     * end are live. */
-    std::vector<uint64_t> retired_words_;
+    /* Rows blockwise truncation has removed (compact_block()), over the operator's life. Once nonzero, a later
+     * block's rows reuse numbers that the closed blocks' layers gave to other rows, so every later stretch of layers
+     * gets a row frame (RowFrame). */
     size_t retired_count_{0uz};
     /* Max-sins truncation: per row, the fewest sine factors on any path that reached it (see SinTrack).
      * Empty while the propagator has no max_sins; once set, every build layer first pads it to the store
-     * with 0, so a row that predates tracking counts as unsined. A retired row's entry is never read. */
+     * with 0, so a row that predates tracking counts as unsined. */
     std::vector<uint8_t> sin_counts_;
 
     // Not noexcept: the store's member initializer allocates, and an allocation failure must reach the caller.
@@ -182,39 +178,56 @@ struct MPOperator {
           initial_state(other.initial_state),
           basis(other.basis),
           inverted_index_(other.inverted_index_),
-          retired_words_(other.retired_words_),
           retired_count_(other.retired_count_),
           sin_counts_(other.sin_counts_) {}
 
     auto size() const -> size_t { return store->size(); }
 
-    /*! @brief Retires `rows`: marks them in the mask and erases them from the lookup.
+    /*! @brief Closes the truncation block of rows [floor, size()): removes `retired` and moves the block's other
+     * rows, `survivors`, down to floor, floor + 1, ... in order (a compacted RowFrame).
      *
-     *  Callers pass live, unpaired rows only. A paired row scores against the reference state, so
-     *  retiring one would leave its last value in every later expectation value. A retired row must
-     *  also carry no observable weight, which holds for rows the current build created: Heisenberg only
-     *  weighs rows that predate the build, and Schrödinger, which contracts the observable against
-     *  unpaired rows too, resolves its terms (get_operator()) only once the build's gate loop is done --
-     *  by lookup, so onto the regenerated row, or none.
+     * `survivors` and `retired` partition [floor, size()), each ascending; `retired` is non-empty, `survivors` may be
+     * empty. Callers retire live, unpaired rows only. A paired row scores against the reference state, so retiring
+     * one would leave its last value in every later expectation value. A retired row must also carry no observable
+     * weight, which holds for rows the current build created: Heisenberg only weighs rows that predate the build, and
+     * Schrödinger, which contracts the observable against unpaired rows too, resolves its terms (get_operator()) only
+     * once the build's gate loop is done -- by lookup, so onto the regenerated row, or none. Every row-indexed vector
+     * the operator owns moves with its rows: the store and its lookup, the inverted index, op_coeffs and state_coeffs,
+     * the sparse and dense state and the sine counts; a caller moves its own (compact_row_values()). A vector shorter
+     * than the store keeps its implicit tail.
      */
-    auto retire_rows(std::span<const TermIndex> rows) -> void {
-        if (rows.empty()) {
-            return;
-        }
-        retired_words_.resize((size() + 63) / 64, 0);
-        for (const TermIndex r : rows) {
+    auto compact_block(size_t floor, std::span<const TermIndex> survivors, std::span<const TermIndex> retired) -> void {
+        assert(!retired.empty() && floor + survivors.size() + retired.size() == size());
+        for (const TermIndex r : retired) {
             assert(r >= op_coeffs.size() || op_coeffs[r] == 0.0);
-            retired_words_[r / 64] |= uint64_t{1} << (r % 64);
             store->erase_row(r);
         }
-        retired_count_ += rows.size();
+        store->compact_tail(floor, survivors);
+        if (inverted_index_.has_value()) {
+            inverted_index_->truncate(floor);
+            inverted_index_->append_rows(*store, floor, survivors.size());
+        }
+        compact_row_values(op_coeffs, floor, survivors);
+        compact_row_values(state_coeffs, floor, survivors);
+        compact_row_values(sin_counts_, floor, survivors);
+        // Scored rows are paired, and a paired row is never retired: each one at or above floor survives.
+        for (TermIndex &row : state_rows_) {
+            if (row >= floor) {
+                assert(std::ranges::binary_search(survivors, row));
+                row = static_cast<TermIndex>(floor + survivors_below(survivors, row));
+            }
+        }
+        if (state_scored_rows_ > floor) {
+            state_scored_rows_ = floor + survivors_below(survivors, state_scored_rows_);
+        }
+        retired_count_ += retired.size();
     }
 
-    /*! @brief The retired mask; word `w` covers rows [64w, 64w + 64), and rows past its end are live. */
-    [[nodiscard]] auto retired_words() const -> std::span<const uint64_t> { return retired_words_; }
-
-    /*! @brief Number of retired rows. */
+    /*! @brief Number of rows removed by compact_block() over the operator's life. */
     [[nodiscard]] auto retired_count() const -> size_t { return retired_count_; }
+
+    /*! @brief Whether compact_block() has removed a row. */
+    [[nodiscard]] auto compacted() const -> bool { return retired_count_ > 0; }
 
     // Does not keep the lazy inverted index in sync: appends happen during setup, before the index is
     // first materialized, so a later append just makes inverted_index() rebuild via its staleness guard.
@@ -466,8 +479,6 @@ struct MPOperatorMemoryBreakdown final {
     size_t inverted_index_bytes{0uz};
     // The MatchedEpochSet stamp array. Propagator-owned, so 0 unless MonomialPropagator fills it in.
     size_t matched_scratch_bytes{0uz};
-    // The retired-row mask (blockwise truncation); 0 when no row was ever retired.
-    size_t retired_mask_bytes{0uz};
     // The per-row sine counts (max-sins truncation); 0 when max_sins is unset.
     size_t sin_count_bytes{0uz};
 
@@ -481,13 +492,12 @@ struct MPOperatorMemoryBreakdown final {
     size_t state_coeffs_nonzero{0uz};
     // Live entries behind init_operator_bytes, which is bucket_count(): bytes with no entries are dead buckets.
     size_t init_operator_entries{0uz};
-    // Rows retired by blockwise truncation; they still occupy operator_terms_bytes and op_coeffs_bytes.
+    // Rows blockwise truncation has removed, over the operator's life; they occupy nothing.
     size_t retired_rows{0uz};
 
     auto total_bytes() const -> size_t {
         return operator_terms_bytes + op_coeffs_bytes + state_coeffs_bytes + indexing_bytes + init_operator_bytes
-               + initial_state_bytes + inverted_index_bytes + matched_scratch_bytes + retired_mask_bytes
-               + sin_count_bytes;
+               + initial_state_bytes + inverted_index_bytes + matched_scratch_bytes + sin_count_bytes;
     }
 
     auto operator+=(const MPOperatorMemoryBreakdown &o) -> MPOperatorMemoryBreakdown & {
@@ -499,7 +509,6 @@ struct MPOperatorMemoryBreakdown final {
         initial_state_bytes += o.initial_state_bytes;
         inverted_index_bytes += o.inverted_index_bytes;
         matched_scratch_bytes += o.matched_scratch_bytes;
-        retired_mask_bytes += o.retired_mask_bytes;
         sin_count_bytes += o.sin_count_bytes;
         retired_rows += o.retired_rows;
         inverted_index_dense_bytes += o.inverted_index_dense_bytes;
@@ -532,7 +541,6 @@ inline auto estimate_memory_usage(const MPOperator<NumModes> &op) -> MPOperatorM
         breakdown.inverted_index_dense_columns = tiers[2];
     }
     breakdown.operator_terms_slack_bytes = op.store->slack_bytes();
-    breakdown.retired_mask_bytes = op.retired_words_.capacity() * sizeof(uint64_t);
     breakdown.retired_rows = op.retired_count_;
     breakdown.sin_count_bytes = op.sin_counts_.capacity() * sizeof(uint8_t);
     // State phases are unit-magnitude, so at rest the scored count IS the nonzero count; a live vector needs a scan.

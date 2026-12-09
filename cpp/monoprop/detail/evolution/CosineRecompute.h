@@ -22,8 +22,8 @@
 // frame floor (LayerTraversal::fold_limit()) and the layer's stored own-rows part (own_cos()), frozen when the frame
 // closed, follows it: every index of the fold lies below the floor and every stored one at or above it, so the two
 // in turn visit the set in ascending order, as the one fold over the uncompacted store did.
-// Rows retired by blockwise truncation stay in the index and so in the fold: they are cos-scaled with no
-// effect, as nothing reads them again.
+// A row blockwise truncation retired is only in its own block's stored own-rows parts: those layers still cos-scale
+// it, and later layers never see it.
 
 #include <algorithm>
 #include <array>
