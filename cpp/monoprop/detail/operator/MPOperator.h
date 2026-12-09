@@ -184,17 +184,17 @@ struct MPOperator {
     auto size() const -> size_t { return store->size(); }
 
     /*! @brief Closes the truncation block of rows [floor, size()): removes `retired` and moves the block's other
-     *  rows, `survivors`, down to floor, floor + 1, ... in order (a compacted RowFrame).
+     * rows, `survivors`, down to floor, floor + 1, ... in order (a compacted RowFrame).
      *
-     *  `survivors` and `retired`, non-empty, partition [floor, size()), each ascending. Callers retire live, unpaired
-     * rows only. A paired row scores against the reference state, so retiring one would leave its last value in every
-     *  later expectation value. A retired row must also carry no observable weight, which holds for rows the
-     *  current build created: Heisenberg only weighs rows that predate the build, and Schrödinger, which contracts
-     *  the observable against unpaired rows too, resolves its terms (get_operator()) only once the build's gate
-     *  loop is done -- by lookup, so onto the regenerated row, or none. Every row-indexed vector the operator owns
-     *  moves with its rows: the store and its lookup, the inverted index, op_coeffs and state_coeffs, the sparse and
-     *  dense state and the sine counts; a caller moves its own (compact_row_values()). A vector shorter than the store
-     *  keeps its implicit tail.
+     * `survivors` and `retired` partition [floor, size()), each ascending; `retired` is non-empty, `survivors` may be
+     * empty. Callers retire live, unpaired rows only. A paired row scores against the reference state, so retiring
+     * one would leave its last value in every later expectation value. A retired row must also carry no observable
+     * weight, which holds for rows the current build created: Heisenberg only weighs rows that predate the build, and
+     * Schrödinger, which contracts the observable against unpaired rows too, resolves its terms (get_operator()) only
+     * once the build's gate loop is done -- by lookup, so onto the regenerated row, or none. Every row-indexed vector
+     * the operator owns moves with its rows: the store and its lookup, the inverted index, op_coeffs and state_coeffs,
+     * the sparse and dense state and the sine counts; a caller moves its own (compact_row_values()). A vector shorter
+     * than the store keeps its implicit tail.
      */
     auto compact_block(size_t floor, std::span<const TermIndex> survivors, std::span<const TermIndex> retired) -> void {
         assert(!retired.empty() && floor + survivors.size() + retired.size() == size());
