@@ -181,7 +181,9 @@ struct LayerCore final {
  * \brief The rows one stretch of layers created on one shard, and what became of them when the stretch closed.
  *
  * A stretch is a truncation block, or the layers of one build_graph call without blocks. The stretch's layers number
- * its rows [floor, end), the rows before it below floor, and every row below floor keeps its number for good.
+ * its rows [floor, end), the rows before it below floor, and every row below floor keeps its number for good. A shard
+ * frames its stretches only once it has compacted a block: before that no row was renumbered, and its layers stay
+ * unframed.
  *
  * A compacted frame dropped the rows blockwise truncation retired: `survivors` (ascending, within [floor, end)) moved
  * to floor, floor + 1, ..., and the rest were removed. An identity frame kept every row in place. Replay moves

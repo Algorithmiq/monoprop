@@ -86,7 +86,8 @@
  * checkpointed phase in which every owner closes its shard's row frame (close_block_frame): it retires the failing
  * unpaired rows the block's earlier gates created and compacts the survivors over them; an opaque cutoff closes every
  * shard on the primary, as it traverses them. Without blocks, the last phase closes the call's rows as one frame that
- * keeps them all.
+ * keeps them all. A shard frames its layers only once it has compacted a block (close_row_frame()); until then they
+ * stay unframed.
  *
  * The identity generator skips the exchange phases; with one flat owner there is no cross owner, so only the resolve
  * and consume work is skipped, and same-shard resolution still runs. Row insertion order is therefore cross-owner
@@ -419,10 +420,10 @@ auto pass_all_cutoff_fn() -> const CutoffFn<NumModes> & {
     return fn;
 }
 
-/*
- * The block-end sweep on one shard: the rows of [first, last) that are unpaired, fail `cutoff_fn` and are not rescued
- * by `upper_atol` on `coeffs` (null: no rescue), ascending. Rows are owner-local, so the sweep needs no communication.
- * Evaluates `cutoff_fn`, so an opaque predicate needs the exclusive phase.
+/*!
+ * \brief The block-end sweep on one shard: the rows of [first, last) that are unpaired, fail `cutoff_fn` and are not
+ * rescued by `upper_atol` on `coeffs` (null: no rescue), ascending. Rows are owner-local, so the sweep needs no
+ * communication. Evaluates `cutoff_fn`, so an opaque predicate needs the exclusive phase.
  */
 template <size_t NumModes>
 auto block_retired_rows(const MPOperator<NumModes> &op,
