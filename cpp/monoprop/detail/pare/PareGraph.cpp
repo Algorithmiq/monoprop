@@ -106,9 +106,10 @@ auto pare_graph_owner(const MPGraph &graph,
 
     /* The keep set is in the numbering of the layer being swept. The sweep runs against build time, so it enters each
      * row frame at its end: compacted, that moves the marks of its kept rows back to the frame's rows (ungather), and
-     * the frame's retired rows, which no later layer can have read, start unmarked. */
+     * the frame's retired rows, which no later layer can have read, start unmarked. A count past the last frame names
+     * no row, so it is capped there; any index it would have admitted stays unmarked. */
     const frames::FrameSweep sweep(graph.replay_view(), !graph.newest_first());
-    std::vector<char> nodes_to_keep(sweep.width(local_index_count), 0);
+    std::vector<char> nodes_to_keep(sweep.width(sweep.store_rows(local_index_count)), 0);
     for (auto idx : nonzero_inds) {
         if (idx < nodes_to_keep.size()) {
             nodes_to_keep[idx] = 1;

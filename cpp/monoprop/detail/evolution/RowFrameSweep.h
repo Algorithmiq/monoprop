@@ -108,6 +108,9 @@ public:
         return std::max(rows, max_end_);
     }
 
+    //! `rows` capped at the last frame's kept_end(): no row lies past it, so a count beyond names nothing.
+    [[nodiscard]] auto store_rows(size_t rows) const -> size_t { return active_ ? std::min(rows, kept_end_) : rows; }
+
     //! Rows below this are in no frame (the store size when none is framed).
     [[nodiscard]] auto first_floor(size_t rows) const -> size_t { return active_ ? first_floor_ : rows; }
 
