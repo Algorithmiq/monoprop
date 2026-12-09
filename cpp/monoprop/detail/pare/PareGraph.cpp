@@ -107,13 +107,8 @@ auto pare_graph_owner(const MPGraph &graph,
     /* The keep set is in the numbering of the layer being swept. The sweep runs against build time, so it enters each
      * row frame at its end: compacted, that moves the marks of its kept rows back to the frame's rows (ungather), and
      * the frame's retired rows, which no later layer can have read, start unmarked. */
-    size_t width = local_index_count;
-    for (size_t i = 0; i < num_layers; ++i) {
-        if (const RowFrame *frame = graph.get_layer(i).frame()) {
-            width = std::max(width, static_cast<size_t>(frame->end));
-        }
-    }
-    std::vector<char> nodes_to_keep(width, 0);
+    const frames::FrameSweep sweep(graph.replay_view(), !graph.newest_first());
+    std::vector<char> nodes_to_keep(sweep.width(local_index_count), 0);
     for (auto idx : nonzero_inds) {
         if (idx < nodes_to_keep.size()) {
             nodes_to_keep[idx] = 1;
@@ -128,20 +123,19 @@ auto pare_graph_owner(const MPGraph &graph,
      */
     CosMask full;
     CosMask filtered;
-    const RowFrame *entered = nullptr;
 
     // Single backward sweep, entirely rank-local: every cross-rank endpoint is force-kept (see
     // mark_cross_rank_endpoints_kept), so nodes_to_keep stays consistent across ranks with no exchange.
     // Cross-rank lists are never pruned; the keep-set only has to be right so cos pruning stays exact.
     for (size_t iter = 0; iter < num_layers; ++iter) {
         // Newest layer first, whatever the storage order: a slice stores its layers oldest first in either picture.
+        // `sweep` steps the same layer.
         const size_t layer_idx = graph.newest_first() ? iter : (num_layers - 1 - iter);
         const auto &layer = graph.get_layer(layer_idx);
         const auto lt = layer.traversal();
-        if (const RowFrame *frame = layer.frame(); frame != nullptr && frame != entered) {
-            frames::ungather<char>(nodes_to_keep, *frame);
+        if (const RowFrame *entered = sweep.edge(iter).enter) {
+            frames::ungather<char>(nodes_to_keep, *entered);
         }
-        entered = layer.frame();
 
         // Order is load-bearing for bit-exact pruning: endpoints kept before the cosine filter.
         mark_cross_rank_endpoints_kept(lt, my_rank, nodes_to_keep);

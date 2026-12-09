@@ -342,10 +342,9 @@ struct ForwardReplayOwner {
     VecD *coeffs = nullptr;                  //!< The owner's coefficients, evolved in place.
     const MPGraphView *graph = nullptr;      //!< The replay window; must outlive the replay.
     const CosCallbacks *callbacks = nullptr; //!< Its `scale` is the cosine pass.
-    //! What `*coeffs` held before the replay, unchanged through it: row frames start their rows from it. Needed
-    //! when the window has row frames (RowFrameSweep.h); `*coeffs` comes in and goes out in the final numbering.
+    //! What `*coeffs` held before the replay, unchanged through it: row frames (RowFrameSweep.h) start their rows
+    //! from it. `*coeffs` comes in and goes out in the final numbering.
     const VecD *input = nullptr;
-    VecD ejected;            //!< Private: the result of a window replayed against build time.
     ForwardScratch scratch;  //!< Private.
     PublishedPair published; //!< Read by partners.
 };
