@@ -348,3 +348,34 @@ BOOST_AUTO_TEST_CASE(mpi_utils_allreduce_sums_agree) {
     BOOST_CHECK_EQUAL(values[1], static_cast<double>(ranks));
     BOOST_CHECK_EQUAL(values[2], 0.0);
 }
+
+// The variable-length gather returns every rank's contribution, in rank order, on every rank; empty contributions
+// (here rank 0's, and everyone's in the second call) are fine.
+BOOST_AUTO_TEST_CASE(mpi_utils_allgatherv_concatenates_in_rank_order) {
+    const mpi::Comm c(MPI_COMM_WORLD);
+    const int ranks = mpi::size(c);
+    const int me = mpi::rank(c);
+
+    VecD local;
+    for (int i = 0; i < me; ++i) {
+        local.push_back((100.0 * me) + i);
+    }
+    VecD expected;
+    for (int r = 0; r < ranks; ++r) {
+        for (int i = 0; i < r; ++i) {
+            expected.push_back((100.0 * r) + i);
+        }
+    }
+    const auto gathered = mpi::allgatherv(local, c);
+    BOOST_TEST(gathered == expected, boost::test_tools::per_element());
+
+    BOOST_TEST(mpi::allgatherv(VecD{}, c).empty());
+
+    const auto me_word = static_cast<size_t>(me);
+    const auto words = mpi::allgatherv(VecZ{me_word, me_word + 1}, c);
+    BOOST_REQUIRE_EQUAL(words.size(), 2 * static_cast<size_t>(ranks));
+    for (size_t r = 0; r < static_cast<size_t>(ranks); ++r) {
+        BOOST_TEST(words[2 * r] == r);
+        BOOST_TEST(words[(2 * r) + 1] == r + 1);
+    }
+}
