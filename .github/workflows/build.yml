@@ -151,7 +151,7 @@ jobs:
           fi
 
       - name: Install the latest version of uv
-        uses: astral-sh/setup-uv@v10.4.1
+        uses: astral-sh/setup-uv@v10.4.2
 
       - name: Build SDist
         run: |
@@ -173,7 +173,7 @@ jobs:
           fetch-depth: 0  # such that hatch-vcs can read the tags
 
       - name: Install the latest version of uv
-        uses: astral-sh/setup-uv@v10.4.1
+        uses: astral-sh/setup-uv@v10.4.2
 
       - name: Build sdist and wheel
         run: uv build --package monoprop-bench-tools --out-dir bench-tools-dist
@@ -216,7 +216,7 @@ jobs:
 
       - name: Set up ccache
         if: github.ref_type != 'tag'
-        uses: hendrikmuhs/ccache-action@v1.2.26
+        uses: hendrikmuhs/ccache-action@v1.2.27
         with:
           key: wheel-${{ matrix.os }}
           max-size: 1G
