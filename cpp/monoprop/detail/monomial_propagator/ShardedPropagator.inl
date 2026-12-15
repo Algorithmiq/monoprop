@@ -877,6 +877,56 @@ auto MonomialPropagator<NumModes>::evolved_operator_coefficients(const VecD &par
 }
 
 template <size_t NumModes>
+auto MonomialPropagator<NumModes>::locate_keys_(const MonomialList<NumModes> &keys) const -> KeyLocations {
+    // Each key lives on at most one shard of one rank, its routed owner, so only that shard is searched.
+    KeyLocations located;
+    const size_t threads = shards_.size();
+    VecD hits; // 1.0 per held key, summed over ranks, so the reduction can run on doubles
+    mpi::guard_distributed(comm_, [&] {
+        hits.assign(keys.size(), 0.0);
+        located.routed = route_to_local_shards_(keys);
+        located.rows.resize(threads);
+        std::vector<Monomial<NumModes>> queries;
+        for (size_t shard = 0; shard < threads; ++shard) {
+            const auto &op = shards_[shard]->op;
+            const auto &routed = located.routed[shard];
+            auto &rows = located.rows[shard];
+            queries.clear();
+            for (const size_t q : routed) {
+                queries.push_back(keys[q]);
+            }
+            rows.resize(queries.size());
+            op.store->find_batch(queries.data(), queries.size(), rows.data());
+            for (size_t i = 0; i < queries.size(); ++i) {
+                if (rows[i] < op.size()) { // kNotFound is size_t max, so this covers a miss too
+                    hits[routed[i]] = 1.0;
+                }
+            }
+        }
+    });
+    mpi::allreduce_sum_inplace(hits, comm_);
+    located.found =
+        hits | std::views::transform([](double hit) { return hit != 0.0; }) | std::ranges::to<std::vector<bool>>();
+    return located;
+}
+
+template <size_t NumModes>
+auto MonomialPropagator<NumModes>::evolved_operator_contains(const std::vector<VecZ> &terms) -> std::vector<bool> {
+    // Checked: these are user-supplied indices (see evolved_operator_coefficients()).
+    const auto keys = generators_(terms);
+    return run_operation_(true, [&](bool & /*mutation_started*/) -> std::vector<bool> {
+        auto found = locate_keys_(keys).found;
+        if (!schrodinger_) {
+            for (size_t q = 0; q < keys.size(); ++q) {
+                // The empty monomial is the rank-level core term, never a row of a shard.
+                found[q] = found[q] || terms[q].empty();
+            }
+        }
+        return found;
+    });
+}
+
+template <size_t NumModes>
 auto MonomialPropagator<NumModes>::term_expectation_values(const VecD &parameters, const std::vector<VecZ> &terms)
     -> std::vector<std::complex<double>> {
     return run_operation_(true, [&](bool &mutation_started) -> std::vector<std::complex<double>> {
@@ -892,39 +942,15 @@ auto MonomialPropagator<NumModes>::term_expectation_values(const VecD &parameter
         const auto [parameter_mapping, gen_coeffs] = graph_gate_arrays_();
         validate_functional_call(parameters, expected_num_params(parameter_mapping));
 
-        // Each key lives on at most one shard of one rank, its routed owner, so only that shard is searched. The
-        // lookup only reads the frozen stores, and the flag reduction is collective over replicated arguments, so a
-        // Heisenberg miss is rejected before any mutation. A rank-local failure ahead of the reduction would strand
-        // the peers in it, hence the guard.
+        // The lookup only reads the frozen stores, and the flag reduction is collective over replicated arguments, so
+        // a Heisenberg miss is rejected before any mutation.
         const size_t count = keys.size();
         const size_t threads = shards_.size();
-        std::vector<std::vector<size_t>> routed;
-        std::vector<std::vector<size_t>> rows(threads); // rows[shard][i]: the row of key routed[shard][i]
-        VecD found;
-        mpi::guard_distributed(comm_, [&] {
-            found.assign(count, 0.0);
-            routed = route_to_local_shards_(keys);
-            std::vector<Monomial<NumModes>> queries;
-            for (size_t shard = 0; shard < threads; ++shard) {
-                const auto &op = shards_[shard]->op;
-                queries.clear();
-                for (const size_t q : routed[shard]) {
-                    queries.push_back(keys[q]);
-                }
-                rows[shard].resize(queries.size());
-                op.store->find_batch(queries.data(), queries.size(), rows[shard].data());
-                for (size_t i = 0; i < queries.size(); ++i) {
-                    if (rows[shard][i] < op.size()) { // kNotFound is size_t max, so this covers a miss too
-                        found[routed[shard][i]] = 1.0;
-                    }
-                }
-            }
-        });
-        mpi::allreduce_sum_inplace(found, comm_);
+        const auto [routed, rows, found] = locate_keys_(keys);
         if (!schrodinger_) {
             for (size_t q = 0; q < count; ++q) {
                 // The core term is the rank-level identity, never a row.
-                if (!terms[q].empty() && found[q] == 0.0) {
+                if (!terms[q].empty() && !found[q]) {
                     throw detail::OperatorTermNotFound(
                         std::format("Operator term [{}] not found in the evolved operator. To evaluate a term "
                                     "outside the initial operator, add it with coefficient 0 before building the "
@@ -979,7 +1005,7 @@ auto MonomialPropagator<NumModes>::term_expectation_values(const VecD &parameter
                 out[q] = 1.0;
                 continue;
             }
-            if (found[q] == 0.0) { // Schrödinger only: an absent term reads 0
+            if (!found[q]) { // Schrödinger only: an absent term reads 0
                 continue;
             }
             // The engine stores row M as the Hermitian h·M, with h = 1 or i, so gathered[q] is ⟨h·M⟩. To recover
