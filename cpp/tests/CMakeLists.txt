@@ -117,11 +117,11 @@ endfunction()
 
 # The cases that depend on T rerun in one fresh process at T = 4, since an object captures monoprop_NUM_THREADS once,
 # when it is constructed: reference energies, the fused and two-pass sweeps, the multi-shard coefficient and
-# expectation-value probes, the root's shards and raw-access rule, budget capture, unchanged OpenMP settings and the
+# expectation-value probes, coefficient loading, the root's shards and raw-access rule, budget capture, unchanged OpenMP settings and the
 # invalid-owner rule. A timeout is a hang.
 set(
   _monoprop_team_cases
-  "build_graph_*,fused_sweep_*,two_pass_apply_matches_graph_replay,evolved_coefficients_*,term_expectation_values_*,sharded_root_*,openmp_root_*,openmp_propagator_*,openmp_failed_build_invalidates_the_owner"
+  "build_graph_*,fused_sweep_*,two_pass_apply_matches_graph_replay,evolved_coefficients_*,load_coefficients_*,term_expectation_values_*,sharded_root_*,openmp_root_*,openmp_propagator_*,openmp_failed_build_invalidates_the_owner"
 )
 monoprop_team_environment(_monoprop_team_environment 4)
 add_test(

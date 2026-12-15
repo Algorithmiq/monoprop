@@ -151,11 +151,20 @@ auto bind_monomial_propagator(nb::module_ &mod) -> void {
             "count_sins"_a = true,
             "Build the propagation graph, recording per-layer gate information");
 
-    // Deep copy: the operator store is cloned, the immutable graph layer cores are shared.
+    // Deep copy: the operator store is cloned, the immutable graph layer cores are shared. Returned by pointer with
+    // ownership, so the store is copied once: a returned value would be copied again into the Python object (the
+    // class has no move constructor).
     cls.def(
         "__deepcopy__",
-        [](const MonomialPropagator<NumModes> &self, nb::handle) { return MonomialPropagator<NumModes>(self); },
-        "memo"_a = nb::none());
+        [](const MonomialPropagator<NumModes> &self, nb::handle) { return new MonomialPropagator<NumModes>(self); },
+        "memo"_a = nb::none(),
+        nb::rv_policy::take_ownership);
+
+    cls.def("load_coefficients",
+            &MonomialPropagator<NumModes>::load_coefficients,
+            "coeffs"_a,
+            "forget_graph"_a = false,
+            "Replace the evolved coefficients (contract_partially's layout), optionally dropping the graph");
 
     cls.def("propagate",
             &MonomialPropagator<NumModes>::propagate,

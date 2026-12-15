@@ -790,6 +790,41 @@ auto MonomialPropagator<NumModes>::contract_blocks_(const VecD &parameters,
 }
 
 template <size_t NumModes>
+auto MonomialPropagator<NumModes>::load_coefficients(const VecD &coeffs, bool forget_graph) -> void {
+    run_operation_(false, [&](bool &mutation_started) {
+        const size_t threads = shards_.size();
+        std::vector<size_t> offsets(threads + 1, 0);
+        for (size_t shard = 0; shard < threads; ++shard) {
+            offsets[shard + 1] = offsets[shard] + shards_[shard]->op.size();
+        }
+        if (coeffs.size() != offsets.back()) {
+            throw std::invalid_argument(std::format("load_coefficients expects {} coefficients (one per stored term, "
+                                                    "in contract_partially's layout); got {}.",
+                                                    offsets.back(),
+                                                    coeffs.size()));
+        }
+        mutation_started = true;
+        run_owner_phase_([&](size_t shard) {
+            auto &state = *shards_[shard];
+            // Bring the picture up to date first, as an in-place contraction does, so no pending initial entry or
+            // unscored state row is applied over the loaded values later.
+            static_cast<void>(state.op.current_picture(schrodinger_));
+            const auto first = coeffs.begin() + static_cast<std::ptrdiff_t>(offsets[shard]);
+            const auto last = coeffs.begin() + static_cast<std::ptrdiff_t>(offsets[shard + 1]);
+            (schrodinger_ ? state.op.state_coeffs : state.op.op_coeffs).assign(first, last);
+            if (forget_graph) {
+                state.graph = MPGraph(schrodinger_);
+            }
+        });
+        ++initial_operator_epoch_;
+        if (!schrodinger_) {
+            heisenberg_gates_absorbed_ = true;
+        }
+        routing_coverage_reported_ = true;
+    });
+}
+
+template <size_t NumModes>
 auto MonomialPropagator<NumModes>::contract_partially(const VecD &parameters, bool inplace) -> VecD {
     return run_operation_(true, [&](bool &mutation_started) -> VecD {
         validate_parameters_length(parameters, graph_gate_arrays_().first);

@@ -617,6 +617,34 @@ class MonomialPropagator(ABC, Generic[T_op]):
             self._n_params = max(self._simulator.parameter_mapping, default=-1) + 1
         return coeffs
 
+    def load_coefficients(
+        self,
+        coeffs: Sequence[float] | np.ndarray,
+        *,
+        forget_graph: bool = False,
+    ) -> None:
+        """Replace the evolved coefficients with ``coeffs``.
+
+        The counterpart of [contract_partially][monoprop.monomial_propagator.MonomialPropagator.contract_partially]:
+        ``coeffs`` has the layout it returns (this rank's store blocks in store order) and one entry per stored
+        term ([size][monoprop.monomial_propagator.MonomialPropagator.size]). They replace the operator's
+        coefficients in the Heisenberg picture and the state's in the Schrodinger picture; the core term is
+        unchanged. Rank-local. Functionals created before the call reject later calls. Load into a copy
+        (``copy.deepcopy``) to evaluate other coefficients without touching this propagator.
+
+        Args:
+            coeffs: One coefficient per stored term, in contract_partially's layout.
+            forget_graph: ``True`` drops the graph, as an in-place contraction does, and rewinds
+                [n_parameters][monoprop.monomial_propagator.MonomialPropagator.n_parameters] to 0. ``False``
+                keeps it, so it replays on top of the loaded values.
+
+        Raises:
+            ValueError: ``coeffs`` does not have one entry per stored term.
+        """
+        self._simulator.load_coefficients(np.asarray(coeffs, dtype=float), forget_graph)
+        if forget_graph:
+            self._n_params = 0
+
     @abstractmethod
     def evolved_operator(
         self,
