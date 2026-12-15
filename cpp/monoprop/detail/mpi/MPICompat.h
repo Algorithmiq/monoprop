@@ -158,4 +158,42 @@ inline auto allreduce_sum(T local_val, Comm comm) -> T {
 
 monoprop_EXPORT auto allreduce_sum_inplace(VecD &values, Comm comm) -> void;
 
+/// Every rank's `local`, concatenated in rank order, returned on every rank (MPI_Allgatherv); contributions may differ
+/// in length, and may be empty. Collective: call it from MPI's initializing thread on every rank. The counts are
+/// exchanged first, so a contribution or total past MPI's int limit throws CollectiveArgumentError on every rank
+/// together, before any payload moves.
+template <typename T>
+inline auto allgatherv(const std::vector<T> &local, Comm comm) -> std::vector<T> {
+#ifdef monoprop_ENABLE_MPI
+    const int ranks = size(comm);
+    if (ranks == 1) {
+        return local;
+    }
+    const auto mine = static_cast<long long>(local.size());
+    std::vector<long long> sizes(static_cast<size_t>(ranks));
+    MPI_Allgather(&mine, 1, MPI_LONG_LONG, sizes.data(), 1, MPI_LONG_LONG, comm.mpi);
+    std::vector<int> counts(sizes.size());
+    std::vector<int> displs(sizes.size());
+    long long total = 0;
+    for (size_t r = 0; r < sizes.size(); ++r) {
+        counts[r] = checked_mpi_count(sizes[r], "allgatherv contribution");
+        displs[r] = checked_mpi_count(total, "allgatherv displacement");
+        total += sizes[r];
+    }
+    std::vector<T> gathered(static_cast<size_t>(checked_mpi_count(total, "allgatherv total")));
+    MPI_Allgatherv(local.data(),
+                   counts[static_cast<size_t>(rank(comm))],
+                   datatype<T>::get(),
+                   gathered.data(),
+                   counts.data(),
+                   displs.data(),
+                   datatype<T>::get(),
+                   comm.mpi);
+    return gathered;
+#else
+    (void)comm; // single participant: identity
+    return local;
+#endif
+}
+
 } // namespace monoprop::mpi
