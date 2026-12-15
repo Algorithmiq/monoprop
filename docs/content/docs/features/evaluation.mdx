@@ -185,7 +185,8 @@ index lookup, however large the operator, so it suits checking a few terms of a 
 
 Under MPI, `evolved_operator` returns only the terms the calling rank stores. `evolved_operator_contains` is
 collective and answers for the whole operator: a term is reported as carried if any rank returns it, and
-every rank gets the same array.
+every rank gets the same array. Every rank must pass the same terms in the same order, since the answers are
+combined by position in the list rather than by term.
 
 ## Per-term expectation values
 

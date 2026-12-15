@@ -713,7 +713,9 @@ class MonomialPropagator(ABC, Generic[T_op]):
         In the Heisenberg picture the identity is the core term and is always carried; in the
         Schrodinger picture it is an ordinary term of the state. Terms must be canonical, as for
         [evolved_operator_coefficients][]. With an MPI communicator the call is collective, and
-        every rank returns the same answer.
+        every rank returns the same answer. Every rank must pass the same terms in the same order:
+        the answers are combined across ranks by position in ``terms``, not by term, so differing
+        lists give wrong answers rather than an error.
 
         Args:
             terms: The operator terms to look up.

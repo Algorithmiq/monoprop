@@ -371,7 +371,8 @@ public:
     /// whose coefficient is zero at the parameters of interest still counts. In Heisenberg the empty term is the
     /// core term and always counts. Needs no parameters and never contracts: one index lookup per key,
     /// independent of size(). Keys must be canonical. Collective, and the result is global: every rank returns
-    /// every key's answer.
+    /// every key's answer. Every rank must pass the same `terms` in the same order (not checked): the flags are
+    /// reduced by query position, not by key, so differing lists give wrong answers rather than an error.
     auto evolved_operator_contains(const std::vector<VecZ> &terms) -> std::vector<bool>;
 
     /// The expectation value of each of `terms` under the truncated evolution, in query order. If `terms`
