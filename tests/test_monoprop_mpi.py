@@ -23,14 +23,20 @@ COMM_WORLD. ``just test-py-mpi`` runs them in each configuration CI covers; by h
 from __future__ import annotations
 
 import os
-from itertools import combinations
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
 
 from monoprop import Circuit, ExpGate, MajoranaPropagator, PauliPropagator
 from monoprop.pauli import Pauli, PauliOperator
+from tests.absent_terms import absent_majorana_term
 from tests.reference_data import load_problem
+
+if TYPE_CHECKING:
+    from mpi4py.MPI import Intracomm
+
+    from tests.reference_data import FermionicProblem
 
 MPI = pytest.importorskip("mpi4py").MPI
 
@@ -239,25 +245,29 @@ def test_evolved_operator_coefficients_is_rank_local(lih_problem, comm_world):
         assert busiest < len(terms)
 
 
-def test_evolved_operator_contains_is_global(lih_problem, comm_world):
-    """Every rank answers for every term, though each rank stores only the terms it owns."""
+@pytest.mark.parametrize("schrodinger", [False, True])
+def test_evolved_operator_contains_is_global(
+    lih_problem: FermionicProblem,
+    comm_world: Intracomm | None,
+    *,
+    schrodinger: bool,
+) -> None:
+    """Every rank answers for every term, though each rank stores only the terms it owns.
+
+    The identity is queried too: every rank holds it as the core term in the Heisenberg picture,
+    while in the Schrodinger picture it is a stored term of the state that a single rank owns.
+    """
     parameters = lih_problem.monomial_circuit.parameters
 
-    serial, serial_circuit = _majorana(lih_problem, None)
+    serial, serial_circuit = _majorana(lih_problem, None, schrodinger=schrodinger)
     serial.build_graph(serial_circuit)
-    # Sorted so every rank queries the same terms in the same order; the last one is absent.
     carried = serial.evolved_operator(parameters, atol=0.0).terms
-    terms = sorted(t for t in carried if t)
-    n_majoranas = 2 * lih_problem.n_modes
-    absent = next(
-        term
-        for weight in range(1, n_majoranas + 1)
-        for term in combinations(range(n_majoranas), weight)
-        if term not in carried
-    )
-    terms.append(absent)
+    assert () in carried
+    # Sorted so every rank queries the same terms in the same order; the last one is absent.
+    terms = sorted(carried)
+    terms.append(absent_majorana_term(carried, lih_problem.n_modes))
 
-    world, world_circuit = _majorana(lih_problem, comm_world)
+    world, world_circuit = _majorana(lih_problem, comm_world, schrodinger=schrodinger)
     world.build_graph(world_circuit)
     contained = world.evolved_operator_contains(terms)
 

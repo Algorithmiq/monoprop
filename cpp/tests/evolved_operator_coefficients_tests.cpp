@@ -22,6 +22,7 @@
 #include <random>
 #include <vector>
 
+#include "EvolvedOperatorTestSupport.h"
 #include "TestUtilities.h"
 #include "monoprop/MonomialPropagator.h"
 #include "monoprop/algebra/AlgebraCommon.h"
@@ -29,7 +30,8 @@
 
 // evolved_operator_coefficients() probes every shard's operator index with caller-supplied keys instead of
 // enumerating it. Oracle throughout: evolved_operator_terms(params, 0.0), which enumerates, at the same shard count.
-// Every case runs at the launch's T; cpp/tests/CMakeLists.txt also reruns the suite at T = 2 and 4.
+// Every case runs at the launch's T; cpp/tests/CMakeLists.txt also reruns the suite at T = 4
+// (sharded_env_t4).
 
 namespace {
 
@@ -39,42 +41,13 @@ using namespace test_utils;
 constexpr size_t kNumModes = 8;
 constexpr unsigned int kCutoff = 8;
 
-// A propagator whose graph is built and ready to contract; in the Schrodinger picture (`schrodinger_cutoff`) the
-// state's identity amplitude is an ordinary index row, so the empty key resolves through the probe rather than through
-// core_term().
-auto built_sim(const CaseData &data, std::optional<unsigned int> schrodinger_cutoff = std::nullopt)
-    -> MonomialPropagator<kNumModes> {
-    auto sim = MonomialPropagator<kNumModes>(data.hamiltonian,
-                                             kCutoff,
-                                             data.initial_state,
-                                             schrodinger_cutoff,
-                                             MPI_COMM_SELF,
-                                             std::nullopt,
-                                             std::nullopt,
-                                             CutoffType::Length,
-                                             std::nullopt,
-                                             kNumModes,
-                                             Basis::Majorana);
-    sim.build_graph(data.majoranas, data.param_inds, data.gen_coeffs);
-    return sim;
-}
-
-auto keys_of(const std::vector<std::pair<VecZ, std::complex<double>>> &terms) -> std::vector<VecZ> {
-    std::vector<VecZ> keys;
-    keys.reserve(terms.size());
-    for (const auto &[indices, coeff] : terms) {
-        keys.push_back(indices);
-    }
-    return keys;
-}
-
 } // namespace
 
 // Querying every enumerated term must reproduce the enumerated coefficients exactly: same
 // contraction, same decode, only the index access differs.
 BOOST_AUTO_TEST_CASE(evolved_coefficients_coefficients_match_enumerated_terms) {
     const auto data = load_case_data<kNumModes>("random_exact.msgpack");
-    auto sim = built_sim(data);
+    auto sim = built_sim<kNumModes>(data, kCutoff);
 
     const auto terms = sim.evolved_operator_terms(data.parameters, 0.0);
     BOOST_REQUIRE(!terms.empty());
@@ -92,7 +65,7 @@ BOOST_AUTO_TEST_CASE(evolved_coefficients_coefficients_match_enumerated_terms) {
 // A monomial the operator does not carry reads back as exactly 0, not as noise and not as a throw.
 BOOST_AUTO_TEST_CASE(evolved_coefficients_absent_term_reads_back_zero) {
     const auto data = load_case_data<kNumModes>("random_exact.msgpack");
-    auto sim = built_sim(data);
+    auto sim = built_sim<kNumModes>(data, kCutoff);
 
     const auto terms = sim.evolved_operator_terms(data.parameters, 0.0);
     std::map<VecZ, std::complex<double>> present(terms.begin(), terms.end());
@@ -120,7 +93,7 @@ BOOST_AUTO_TEST_CASE(evolved_coefficients_absent_term_reads_back_zero) {
 // The result is positional: out[q] belongs to keys[q] whatever order the keys arrive in.
 BOOST_AUTO_TEST_CASE(evolved_coefficients_query_order_is_preserved) {
     const auto data = load_case_data<kNumModes>("random_exact.msgpack");
-    auto sim = built_sim(data);
+    auto sim = built_sim<kNumModes>(data, kCutoff);
 
     const auto terms = sim.evolved_operator_terms(data.parameters, 0.0);
     BOOST_REQUIRE(terms.size() > 4);
@@ -150,7 +123,7 @@ BOOST_AUTO_TEST_CASE(evolved_coefficients_query_order_is_preserved) {
 // rather than write past the monomial (indices_to_bitset is noexcept and would corrupt memory).
 BOOST_AUTO_TEST_CASE(evolved_coefficients_out_of_range_slot_index_throws) {
     const auto data = load_case_data<kNumModes>("random_exact.msgpack");
-    auto sim = built_sim(data);
+    auto sim = built_sim<kNumModes>(data, kCutoff);
 
     const VecZ too_large{2 * kNumModes};
     BOOST_CHECK_THROW(sim.evolved_operator_coefficients(data.parameters, {too_large}), AlgebraIndexOutOfRange);
@@ -159,7 +132,7 @@ BOOST_AUTO_TEST_CASE(evolved_coefficients_out_of_range_slot_index_throws) {
 // An empty query list is a no-op, not a degenerate probe.
 BOOST_AUTO_TEST_CASE(evolved_coefficients_empty_query_list_returns_empty) {
     const auto data = load_case_data<kNumModes>("random_exact.msgpack");
-    auto sim = built_sim(data);
+    auto sim = built_sim<kNumModes>(data, kCutoff);
 
     const auto coeffs = sim.evolved_operator_coefficients(data.parameters, {});
     BOOST_TEST(coeffs.empty());
@@ -172,7 +145,7 @@ BOOST_AUTO_TEST_CASE(evolved_coefficients_empty_query_list_returns_empty) {
 BOOST_AUTO_TEST_CASE(evolved_coefficients_empty_term_resolves_to_core_term) {
     auto data = load_case_data<kNumModes>("random_exact.msgpack");
     data.hamiltonian[VecZ{}] = std::complex{0.75, 0.0};
-    auto sim = built_sim(data);
+    auto sim = built_sim<kNumModes>(data, kCutoff);
 
     const auto coeffs = sim.evolved_operator_coefficients(data.parameters, {VecZ{}});
     BOOST_REQUIRE_EQUAL(coeffs.size(), 1u);
@@ -191,7 +164,7 @@ BOOST_AUTO_TEST_CASE(evolved_coefficients_empty_term_resolves_to_core_term) {
 // the state's identity amplitude -- so the empty query resolves through the probe like any other.
 BOOST_AUTO_TEST_CASE(evolved_coefficients_schrodinger_coefficients_match_enumerated_terms) {
     const auto data = load_case_data<kNumModes>("random_exact.msgpack");
-    auto sim = built_sim(data, kCutoff);
+    auto sim = built_sim<kNumModes>(data, kCutoff, kCutoff);
 
     const auto terms = sim.evolved_operator_terms(data.parameters, 0.0);
     BOOST_REQUIRE(!terms.empty());
@@ -218,7 +191,7 @@ BOOST_AUTO_TEST_CASE(evolved_coefficients_schrodinger_coefficients_match_enumera
 // visits every shard, so a key counted twice would show up here first.
 BOOST_AUTO_TEST_CASE(evolved_coefficients_repeated_key_is_answered_once_per_occurrence) {
     const auto data = load_case_data<kNumModes>("random_exact.msgpack");
-    auto sim = built_sim(data);
+    auto sim = built_sim<kNumModes>(data, kCutoff);
     const auto terms = sim.evolved_operator_terms(data.parameters, 0.0);
     BOOST_REQUIRE(!terms.empty());
     const auto &key = terms.front().first;

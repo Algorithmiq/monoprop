@@ -90,6 +90,8 @@ name and cannot address suite-nested cases, tests use flat
 - **`ShardedTestSupport.h`**: the launch's captured team (`team_options`) and the team it names (`expected_team`),
   `ScopedEnv` and `message_of`.
 - **`KernelTestSupport.h`**: `make_op`, `column_rows`, `distinct_values` and `bitwise_equal`.
+- **`EvolvedOperatorTestSupport.h`**: `built_sim` and `keys_of`, shared by the per-term coefficient and membership
+  suites.
 - **`TestData.{h,cpp}`**: the `CaseData` struct and msgpack fixture loader.
 - **`boost-test.cmake` / `boostAddTests.cmake`**: CMake test discovery.
 

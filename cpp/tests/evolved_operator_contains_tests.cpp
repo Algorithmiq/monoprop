@@ -20,14 +20,15 @@
 #include <set>
 #include <vector>
 
+#include "EvolvedOperatorTestSupport.h"
 #include "TestUtilities.h"
 #include "monoprop/MonomialPropagator.h"
 #include "monoprop/algebra/AlgebraCommon.h"
-#include "monoprop/detail/mpi/MPICompat.h"
 
 // evolved_operator_contains() looks caller-supplied keys up in the shards' operator indices without contracting.
 // Oracle throughout: the key set of evolved_operator_terms(params, 0.0), which enumerates every stored row, zeros
-// included. Every case runs at the launch's T; cpp/tests/CMakeLists.txt also reruns the suite at T = 2 and 4.
+// included. Every case runs at the launch's T; cpp/tests/CMakeLists.txt also reruns the suite at T = 4
+// (sharded_env_t4).
 
 namespace {
 
@@ -36,32 +37,6 @@ using namespace test_utils;
 
 constexpr size_t kNumModes = 8;
 constexpr unsigned int kCutoff = 8;
-
-auto built_sim(const CaseData &data, std::optional<unsigned int> schrodinger_cutoff = std::nullopt)
-    -> MonomialPropagator<kNumModes> {
-    auto sim = MonomialPropagator<kNumModes>(data.hamiltonian,
-                                             kCutoff,
-                                             data.initial_state,
-                                             schrodinger_cutoff,
-                                             MPI_COMM_SELF,
-                                             std::nullopt,
-                                             std::nullopt,
-                                             CutoffType::Length,
-                                             std::nullopt,
-                                             kNumModes,
-                                             Basis::Majorana);
-    sim.build_graph(data.majoranas, data.param_inds, data.gen_coeffs);
-    return sim;
-}
-
-auto keys_of(const std::vector<std::pair<VecZ, std::complex<double>>> &terms) -> std::vector<VecZ> {
-    std::vector<VecZ> keys;
-    keys.reserve(terms.size());
-    for (const auto &[indices, coeff] : terms) {
-        keys.push_back(indices);
-    }
-    return keys;
-}
 
 // A weight-2 monomial the enumeration does not return; asserted found rather than trusted.
 auto absent_pair(const std::vector<std::pair<VecZ, std::complex<double>>> &terms) -> VecZ {
@@ -90,7 +65,7 @@ BOOST_AUTO_TEST_CASE(evolved_contains_every_enumerated_term) {
     const auto data = load_case_data<kNumModes>("random_exact.msgpack");
     for (const auto schrodinger_cutoff : {std::optional<unsigned int>{}, std::optional<unsigned int>{kCutoff}}) {
         BOOST_TEST_CONTEXT("schrodinger " << schrodinger_cutoff.has_value()) {
-            auto sim = built_sim(data, schrodinger_cutoff);
+            auto sim = built_sim<kNumModes>(data, kCutoff, schrodinger_cutoff);
             const auto terms = sim.evolved_operator_terms(data.parameters, 0.0);
             BOOST_REQUIRE(!terms.empty());
             BOOST_TEST(terms.size() == sim.size());
@@ -107,7 +82,7 @@ BOOST_AUTO_TEST_CASE(evolved_contains_every_enumerated_term) {
 // it just as for an absent term, and only the membership query tells them apart.
 BOOST_AUTO_TEST_CASE(evolved_contains_carried_term_with_zero_coefficient) {
     const auto data = load_case_data<kNumModes>("random_exact.msgpack");
-    auto sim = built_sim(data, kCutoff);
+    auto sim = built_sim<kNumModes>(data, kCutoff, kCutoff);
     const VecD zeros(data.parameters.size(), 0.0);
 
     const auto terms = sim.evolved_operator_terms(zeros, 0.0);
@@ -128,7 +103,7 @@ BOOST_AUTO_TEST_CASE(evolved_contains_carried_term_with_zero_coefficient) {
 // keys interleaved with carried ones stay false.
 BOOST_AUTO_TEST_CASE(evolved_contains_answers_each_query_in_order) {
     const auto data = load_case_data<kNumModes>("random_exact.msgpack");
-    auto sim = built_sim(data);
+    auto sim = built_sim<kNumModes>(data, kCutoff);
     const auto terms = sim.evolved_operator_terms(data.parameters, 0.0);
     BOOST_REQUIRE(terms.size() > 1);
     const auto absent = absent_pair(terms);
@@ -140,32 +115,33 @@ BOOST_AUTO_TEST_CASE(evolved_contains_answers_each_query_in_order) {
 
 // In the Heisenberg picture the identity is the core term, never an index row; evolved_operator_terms() leaves it out
 // and the binder re-adds it, so it is always carried, even with no identity in the initial operator. In the
-// Schrodinger picture it is an ordinary row of the state, answered like any other.
+// Schrodinger picture it is an ordinary row of the state: the initial state's identity amplitude is stored, so the
+// enumeration returns it and the query must find it.
 BOOST_AUTO_TEST_CASE(evolved_contains_empty_term_per_picture) {
     const auto data = load_case_data<kNumModes>("random_exact.msgpack");
     BOOST_REQUIRE(!data.hamiltonian.contains(VecZ{}));
 
-    auto heisenberg = built_sim(data);
+    auto heisenberg = built_sim<kNumModes>(data, kCutoff);
     BOOST_TEST(heisenberg.evolved_operator_contains({VecZ{}}).at(0));
 
-    auto schrodinger = built_sim(data, kCutoff);
+    auto schrodinger = built_sim<kNumModes>(data, kCutoff, kCutoff);
     const auto terms = schrodinger.evolved_operator_terms(data.parameters, 0.0);
-    const bool enumerated = std::ranges::any_of(terms, [](const auto &term) { return term.first.empty(); });
-    BOOST_TEST(schrodinger.evolved_operator_contains({VecZ{}}).at(0) == enumerated);
+    BOOST_REQUIRE(std::ranges::any_of(terms, [](const auto &term) { return term.first.empty(); }));
+    BOOST_TEST(schrodinger.evolved_operator_contains({VecZ{}}).at(0));
 }
 
 // The keys are user input, so the checked encode is mandatory: an out-of-range slot throws rather than writing past
 // the monomial.
 BOOST_AUTO_TEST_CASE(evolved_contains_out_of_range_slot_index_throws) {
     const auto data = load_case_data<kNumModes>("random_exact.msgpack");
-    auto sim = built_sim(data);
+    auto sim = built_sim<kNumModes>(data, kCutoff);
 
     BOOST_CHECK_THROW(sim.evolved_operator_contains({VecZ{2 * kNumModes}}), AlgebraIndexOutOfRange);
 }
 
 BOOST_AUTO_TEST_CASE(evolved_contains_empty_query_list_returns_empty) {
     const auto data = load_case_data<kNumModes>("random_exact.msgpack");
-    auto sim = built_sim(data);
+    auto sim = built_sim<kNumModes>(data, kCutoff);
 
     BOOST_TEST(sim.evolved_operator_contains({}).empty());
 }
