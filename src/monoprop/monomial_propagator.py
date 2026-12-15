@@ -707,8 +707,8 @@ class MonomialPropagator(ABC, Generic[T_op]):
         coefficient that is exactly zero at some parameters, so a zero from
         [evolved_operator_coefficients][] does not tell an absent term from a carried one; this
         does. It needs no parameters and contracts nothing: one index lookup per term, independent
-        of [size][], so it suits checking a few terms of a large operator or state without
-        enumerating it.
+        of [size][monoprop.monomial_propagator.MonomialPropagator.size], so it suits checking a few
+        terms of a large operator or state without enumerating it.
 
         In the Heisenberg picture the identity is the core term and is always carried; in the
         Schrodinger picture it is an ordinary term of the state. Terms must be canonical, as for
