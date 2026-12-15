@@ -881,8 +881,9 @@ auto MonomialPropagator<NumModes>::locate_keys_(const MonomialList<NumModes> &ke
     // Each key lives on at most one shard of one rank, its routed owner, so only that shard is searched.
     KeyLocations located;
     const size_t threads = shards_.size();
+    VecD hits; // 1.0 per held key, summed over ranks, so the reduction can run on doubles
     mpi::guard_distributed(comm_, [&] {
-        located.found.assign(keys.size(), 0.0);
+        hits.assign(keys.size(), 0.0);
         located.routed = route_to_local_shards_(keys);
         located.rows.resize(threads);
         std::vector<Monomial<NumModes>> queries;
@@ -898,12 +899,14 @@ auto MonomialPropagator<NumModes>::locate_keys_(const MonomialList<NumModes> &ke
             op.store->find_batch(queries.data(), queries.size(), rows.data());
             for (size_t i = 0; i < queries.size(); ++i) {
                 if (rows[i] < op.size()) { // kNotFound is size_t max, so this covers a miss too
-                    located.found[routed[i]] = 1.0;
+                    hits[routed[i]] = 1.0;
                 }
             }
         }
     });
-    mpi::allreduce_sum_inplace(located.found, comm_);
+    mpi::allreduce_sum_inplace(hits, comm_);
+    located.found =
+        hits | std::views::transform([](double hit) { return hit != 0.0; }) | std::ranges::to<std::vector<bool>>();
     return located;
 }
 
@@ -912,13 +915,14 @@ auto MonomialPropagator<NumModes>::evolved_operator_contains(const std::vector<V
     // Checked: these are user-supplied indices (see evolved_operator_coefficients()).
     const auto keys = generators_(terms);
     return run_operation_(true, [&](bool & /*mutation_started*/) -> std::vector<bool> {
-        const auto located = locate_keys_(keys);
-        std::vector<bool> out(keys.size());
-        for (size_t q = 0; q < keys.size(); ++q) {
-            // Heisenberg only: the empty monomial is the rank-level core term, never a row of a shard.
-            out[q] = located.found[q] != 0.0 || (!schrodinger_ && terms[q].empty());
+        auto found = locate_keys_(keys).found;
+        if (!schrodinger_) {
+            for (size_t q = 0; q < keys.size(); ++q) {
+                // The empty monomial is the rank-level core term, never a row of a shard.
+                found[q] = found[q] || terms[q].empty();
+            }
         }
-        return out;
+        return found;
     });
 }
 
@@ -942,14 +946,11 @@ auto MonomialPropagator<NumModes>::term_expectation_values(const VecD &parameter
         // a Heisenberg miss is rejected before any mutation.
         const size_t count = keys.size();
         const size_t threads = shards_.size();
-        const auto located = locate_keys_(keys);
-        const auto &routed = located.routed;
-        const auto &rows = located.rows;
-        const auto &found = located.found;
+        const auto [routed, rows, found] = locate_keys_(keys);
         if (!schrodinger_) {
             for (size_t q = 0; q < count; ++q) {
                 // The core term is the rank-level identity, never a row.
-                if (!terms[q].empty() && found[q] == 0.0) {
+                if (!terms[q].empty() && !found[q]) {
                     throw detail::OperatorTermNotFound(
                         std::format("Operator term [{}] not found in the evolved operator. To evaluate a term "
                                     "outside the initial operator, add it with coefficient 0 before building the "
@@ -1004,7 +1005,7 @@ auto MonomialPropagator<NumModes>::term_expectation_values(const VecD &parameter
                 out[q] = 1.0;
                 continue;
             }
-            if (found[q] == 0.0) { // Schrödinger only: an absent term reads 0
+            if (!found[q]) { // Schrödinger only: an absent term reads 0
                 continue;
             }
             // The engine stores row M as the Hermitian h·M, with h = 1 or i, so gathered[q] is ⟨h·M⟩. To recover

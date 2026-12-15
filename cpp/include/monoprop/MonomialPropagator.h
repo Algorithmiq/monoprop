@@ -534,7 +534,7 @@ private:
     struct KeyLocations {
         std::vector<VecZ> routed;              ///< route_to_local_shards_() of the keys.
         std::vector<std::vector<size_t>> rows; ///< rows[shard][i]: the row of key routed[shard][i], or a miss.
-        VecD found;                            ///< 1 for a key some rank's store holds, else 0; global.
+        std::vector<bool> found;               ///< Whether some rank's store holds each key; global.
     };
 
     /// Look `keys` up in the stores of their owning shards. Reads only the frozen stores, so it never mutates.
