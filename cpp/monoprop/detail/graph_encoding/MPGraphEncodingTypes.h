@@ -21,6 +21,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -175,5 +176,42 @@ struct LayerCore final {
     // Shared by all layers of one multi-term gate; absolute across build_graph calls (parameter_mapping).
     size_t gate_index = 0;
 };
+
+/*!
+ * \brief The rows one stretch of layers created on one shard, and what became of them when the stretch closed.
+ *
+ * A stretch is a truncation block, or the layers of one build_graph call without blocks. The stretch's layers number
+ * its rows [floor, end), the rows before it below floor, and every row below floor keeps its number for good.
+ *
+ * A compacted frame dropped the rows blockwise truncation retired: `survivors` (ascending, within [floor, end)) moved
+ * to floor, floor + 1, ..., and the rest were removed. An identity frame kept every row in place. Replay moves
+ * coefficient vectors at its frames' edges the same way (RowFrameSweep.h), so a frame's layers see their own numbering
+ * while every later layer sees the compacted one.
+ */
+struct RowFrame final {
+    uint64_t floor = 0;               //!< The store size when the stretch began.
+    uint64_t end = 0;                 //!< The store size when it closed, before compaction.
+    std::vector<TermIndex> survivors; //!< Compacted only: the rows kept, ascending.
+    bool compacted = false;           //!< False: every row of [floor, end) kept its number.
+
+    //! One past the last row the frame leaves in the store: the next frame's floor.
+    [[nodiscard]] auto kept_end() const -> uint64_t { return compacted ? floor + survivors.size() : end; }
+    //! Frame row of kept row `k` (0-based from floor).
+    [[nodiscard]] auto source(size_t k) const -> size_t {
+        return compacted ? static_cast<size_t>(survivors[k]) : static_cast<size_t>(floor) + k;
+    }
+};
+
+/*!
+ * \brief The move a compacted RowFrame makes on a row-indexed vector: `x[floor + k] = x[survivors[k]]` for each k.
+ *
+ * Ascending: survivor k's source is at or above floor + k, which earlier moves have already read.
+ */
+template <typename T>
+auto move_survivors_down(std::span<T> x, size_t floor, std::span<const TermIndex> survivors) -> void {
+    for (size_t k = 0; k < survivors.size(); ++k) {
+        x[floor + k] = x[survivors[k]];
+    }
+}
 
 } // namespace monoprop

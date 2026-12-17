@@ -68,17 +68,22 @@ struct GraphMemoryBreakdown final {
     }
 };
 
-// `reverse` traverses the window newest-first (Schrödinger replay order). Non-owning — the layer vector
-// must outlive the view.
+// `reverse` traverses the stored window from its back. `build_order` says whether that traversal visits the layers in
+// the order they were built, which replay needs at row-frame edges (RowFrameSweep.h); MPGraph derives it from its
+// storage order. Non-owning — the layer vector must outlive the view.
 class MPGraphView {
 public:
-    MPGraphView(const std::vector<Layer> &layers, size_t base, size_t count, bool reverse)
+    MPGraphView(const std::vector<Layer> &layers, size_t base, size_t count, bool reverse, bool build_order)
         : layers_(&layers),
           base_(base),
           count_(count),
-          reverse_(reverse) {}
+          reverse_(reverse),
+          build_order_(build_order) {}
 
     auto layers() const -> size_t { return count_; }
+
+    //! Whether layer i + 1 was built after layer i.
+    auto build_order() const -> bool { return build_order_; }
 
     auto get_layer(size_t layer_idx) const -> const Layer & { return (*layers_)[checked_layer_offset(layer_idx)]; }
 
@@ -97,6 +102,7 @@ private:
     size_t base_ = 0;
     size_t count_ = 0;
     bool reverse_ = false;
+    bool build_order_ = false;
 };
 
 } // namespace monoprop
