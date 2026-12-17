@@ -426,7 +426,8 @@ auto full_cos_mask(const InvertedIndex<NumModes> &inverted_index, const LayerTra
 
 /*!
  * \brief The part of a layer's cosine set at or above `floor`, in the store's current numbering: what a compacted frame
- * stores (LayerTraversal::own_cos()) before compaction removes the rows from the index. Allocated at its exact size.
+ * stores (LayerTraversal::own_cos()) before compaction removes the rows from the index. Spare capacity is released, as
+ * the mask lives as long as the graph.
  * \param inverted_index The index, still holding the layer's rows.
  * \param layer          The layer, not yet framed: its fold runs to scaled_count().
  * \param basis          The coefficient encoding.
