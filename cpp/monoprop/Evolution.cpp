@@ -25,6 +25,7 @@
 #include "monoprop/TypeAliases.h"
 #include "monoprop/detail/evolution/CosineRecomputeCallbacks.h"
 #include "monoprop/detail/evolution/LayerReplay.h"
+#include "monoprop/detail/evolution/RowFrameSweep.h"
 #include "monoprop/detail/mpi/Exchange.h"
 #include "monoprop/detail/mpi/MPICompat.h"
 #include "monoprop/detail/mpi/OperationFailure.h"
@@ -331,12 +332,11 @@ auto evolve_operator(VecD &&coeffs,
                      mpi::Comm comm,
                      const detail::LayerCosScale &cos_scale,
                      detail::parallel::Options options) -> VecD {
-    // Evolved in place in the caller's moved-from vector, then handed back: no per-layer copy.
-    VecD evolved = std::move(coeffs);
-    for (size_t i = 0; i < graph.layers(); ++i) {
+    // Evolved in place in the caller's moved-from vector, then handed back: no per-layer copy (unless row frames move
+    // it between numberings; see RowFrameSweep.h).
+    return detail::frames::sweep(std::move(coeffs), graph, false, [&](VecD &evolved, size_t i) {
         evolve_step(evolved, graph, params[i], i, comm, cos_scale, options);
-    }
-    return evolved;
+    });
 }
 
 } // namespace monoprop
