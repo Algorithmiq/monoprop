@@ -42,10 +42,10 @@
  */
 
 #include <algorithm>
-#include <cassert>
 #include <cstddef>
 #include <limits>
 #include <span>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -56,8 +56,8 @@ namespace monoprop::detail::frames {
 
 //! What a sweep does at one edge: the frame it leaves and the one it enters (null for none).
 struct Edge {
-    const RowFrame *leave = nullptr;
-    const RowFrame *enter = nullptr;
+    const RowFrame *leave = nullptr; //!< The frame of the layer stepped before the edge.
+    const RowFrame *enter = nullptr; //!< The frame of the layer stepped after it.
 };
 
 /*!
@@ -97,10 +97,14 @@ public:
      *
      * Every sweep sizes its vector here, so this checks the sweep's contract: no row lies above the last frame. The
      * frames' edges overwrite [floor, end) in each frame's own numbering, so a row past the last frame's kept_end()
-     * would be lost. Every build closes its frame, so only rows added outside a build could break this.
+     * would be lost. Every build closes its frame, so only a view that stops before the graph's last frame, or rows
+     * added outside a build, can break this.
+     * \throws std::invalid_argument If a layer is framed and `rows` is past the last frame's kept_end().
      */
     [[nodiscard]] auto width(size_t rows) const -> size_t {
-        assert(!active_ || rows <= kept_end_);
+        if (active_ && rows > kept_end_) {
+            throw std::invalid_argument("row-frame sweep: the coefficients have rows past the graph view's last frame");
+        }
         return std::max(rows, max_end_);
     }
 
@@ -122,18 +126,19 @@ public:
     }
 
 private:
+    //! The frame of the layer stepped `step`-th; null for none.
     [[nodiscard]] auto frame_at_(size_t step) const -> const RowFrame * {
         const size_t layer = down_view_ ? graph_.layers() - 1 - step : step;
         return graph_.get_layer(layer).frame();
     }
 
-    MPGraphView graph_;
-    bool down_view_;
-    bool with_build_time_;
-    bool active_ = false;
-    size_t max_end_ = 0;
-    size_t kept_end_ = 0; //!< The last frame's kept_end(), past which no row may lie.
-    size_t first_floor_ = std::numeric_limits<size_t>::max();
+    MPGraphView graph_;    //!< The view swept.
+    bool down_view_;       //!< Whether layers are stepped from the view's last.
+    bool with_build_time_; //!< Whether layers are stepped in build order.
+    bool active_ = false;  //!< Whether any layer is framed.
+    size_t max_end_ = 0;   //!< The largest frame end, which width() covers.
+    size_t kept_end_ = 0;  //!< The last frame's kept_end(), past which no row may lie.
+    size_t first_floor_ = std::numeric_limits<size_t>::max(); //!< The lowest frame floor.
 };
 
 //! row_across(): a row whose value the reverse pass takes back from a frame checkpoint instead.
@@ -170,8 +175,9 @@ inline auto row_across(size_t row, const Edge &edge, bool with_build_time) -> si
 
 /*!
  * \brief A frame's rows start from `in`: kept row k from `in[floor + k]`, a retired row from zero.
- * \param x  The working vector, at least frame.end long.
- * \param in The input, in the final numbering; rows past its end read as zero.
+ * \param x     The working vector, at least frame.end long.
+ * \param frame The frame entered.
+ * \param in    The input, in the final numbering; rows past its end read as zero.
  */
 inline auto inject(std::span<double> x, const RowFrame &frame, std::span<const double> in) -> void {
     const auto floor = static_cast<size_t>(frame.floor);

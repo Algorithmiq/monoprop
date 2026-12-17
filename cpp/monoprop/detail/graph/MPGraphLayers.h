@@ -145,7 +145,9 @@ struct Layer final {
     auto core() const -> const LayerCore & { return *core_; }
     auto shared_core() const -> std::shared_ptr<const LayerCore> { return core_; }
     auto pruned_cos() const -> const CosMask * { return pruned_cos_ ? &*pruned_cos_ : nullptr; }
+    //! The row frame the layer was built in; nullptr for none.
     auto frame() const -> const RowFrame * { return frame_.get(); }
+    //! In a compacted frame, the cosine set's rows of the frame itself (LayerTraversal::own_cos()); nullptr otherwise.
     auto own_cos() const -> const CosMask * { return own_cos_.get(); }
 
     auto traversal() const -> LayerTraversal {
