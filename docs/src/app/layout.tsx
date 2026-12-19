@@ -18,7 +18,7 @@ export default function Layout({ children }: LayoutProps<'/'>) {
         <RootProvider
           // The docs site is exported as static files, so search must load the
           // prebuilt Orama index instead of calling the dynamic query API.
-          search={{ options: { type: 'static', api: '/api/search' } }}
+          search={{ options: { api: '/api/search' } }}
         >
           {children}
         </RootProvider>
