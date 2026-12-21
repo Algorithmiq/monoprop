@@ -199,6 +199,35 @@ collective and answers for the whole operator: a term is reported as carried if 
 every rank gets the same array. Every rank must pass the same terms in the same order, since the answers are
 combined by position in the list rather than by term.
 
+## Reading the stored terms
+
+[stored_terms][monoprop.monomial_propagator.MonomialPropagator.stored_terms] gives read-only access
+to the terms each internal store holds, without a copy and without decoding. Its entries follow the
+store order of [contract_partially][monoprop.monomial_propagator.MonomialPropagator.contract_partially],
+so row `i` of store `s` carries the coefficient at `offset_s + i` of the vector it returns:
+
+```python notest
+coeffs = sim.contract_partially(parameters, inplace=False)
+width = sim.stored_position_width
+offset = 0
+for store in sim.stored_terms():
+    positions = store["positions"]  # (n_rows, stride), read-only, viewing the store
+    offsets = store["spilled_offsets"]
+    spilled = {  # rows too wide to be stored inline
+        int(row): store["spilled_positions"][start:stop]
+        for row, start, stop in zip(store["spilled_rows"], offsets, offsets[1:])
+    }
+    for i, row in enumerate(positions):
+        # Majorana index j is bit `width - 1 - j`.
+        bits = spilled[i] if i in spilled else row[1 : 1 + row[0]]
+        indices = sorted(width - 1 - int(bit) for bit in bits)
+        coeff = coeffs[offset + i]
+    offset += len(positions)
+```
+
+Do not hold the arrays across a call that changes the propagator; see the method's documentation
+for the lifetime rule.
+
 ## Per-term expectation values
 
 [term_expectation_values][monoprop.monomial_propagator.MonomialPropagator.term_expectation_values]

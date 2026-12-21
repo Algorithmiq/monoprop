@@ -90,6 +90,30 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+/// Read-only view of the terms one internal store holds.
+///
+/// Row i is a monomial: `positions[i * stride]` is its popcount c, or the maximum of PosT for a spilled row (too wide
+/// to be inline); `positions[i * stride + 1 .. + c]` are its set bit positions, ascending, in a bitset of width
+/// 2 * NumModes. Majorana index j sits at bit 2 * NumModes - 1 - j, and in the Pauli basis the symplectic slot j does
+/// likewise. Slots past a row's popcount are unspecified. `positions` references the store's own memory and is valid
+/// until the propagator next changes; the spilled arrays are copies.
+template <size_t NumModes>
+struct StoredTermsView {
+    using PosT = typename detail::OperatorIndex<NumModes>::PosT;
+
+    /// The row buffer: rows * stride entries.
+    std::span<const PosT> positions;
+    /// Entries per row.
+    size_t stride{0};
+    /// The spilled rows, ascending.
+    std::vector<size_t> spilled_rows;
+    /// spilled_rows.size() + 1 offsets into spilled_positions: row spilled_rows[k] holds the entries
+    /// [spilled_offsets[k], spilled_offsets[k + 1]).
+    std::vector<size_t> spilled_offsets;
+    /// The ascending set bit positions of every spilled row, concatenated in spilled_rows order.
+    std::vector<PosT> spilled_positions;
+};
+
 template <size_t NumModes>
 class MonomialPropagator {
 public:
@@ -366,6 +390,13 @@ public:
     /// makes no MPI call. A length other than size() throws std::invalid_argument before anything changes. Afterwards
     /// earlier functionals reject calls and term_expectation_values() refuses in Heisenberg.
     auto load_coefficients(std::span<const double> coeffs, bool forget_graph) -> void;
+
+    /// Read-only views of the terms of every store of this rank, in shard order: the order contract_partially()
+    /// concatenates its blocks in, so row i of store s holds the coefficient at offset(s) + i, offset(s) being the
+    /// summed sizes of the earlier stores. Rank-local. The views reference the stores' memory and are valid until
+    /// the propagator next changes (build_graph(), propagate(), an in-place contract_partially(),
+    /// update_initial_operator(), truncation).
+    auto stored_terms() const -> std::vector<StoredTermsView<NumModes>>;
 
     /// Decoded (indices, coefficient) terms with |coeff| >= atol (atol = 0 keeps stored zeros), over every store of
     /// this rank, each decoded by its own index; rank-local, so the global operator is the union over ranks.
