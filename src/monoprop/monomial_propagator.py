@@ -297,7 +297,9 @@ class MonomialPropagator(ABC, Generic[T_op]):
                 commuting terms. A sequence gives one block label per entry of ``circuit.gates``;
                 each label must form one contiguous run of gates. Inside a block no structural
                 cutoff applies; at the block's end every term the block created that is unpaired
-                and over the cutoff is dropped. See
+                and over the cutoff is dropped, so
+                [size][monoprop.monomial_propagator.MonomialPropagator.size] counts live terms
+                only. See
                 [Blockwise truncation](/features/cutoff#blockwise-truncation).
             count_sins: With ``max_sins`` set, ``False`` makes this call's sine branches free: a
                 new term inherits its source's sine count, so the call creates every term
