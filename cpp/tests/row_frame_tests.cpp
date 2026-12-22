@@ -243,6 +243,28 @@ BOOST_AUTO_TEST_CASE(own_rows_cos_mask_is_the_full_set_above_the_floor) {
     }
 }
 
+// A layer keeps the frame and own-rows part set_frame() gives it, and its fold stops at the frame floor only when it
+// has an own-rows part: below the floor the index still has the rows, above it only the frozen part does.
+BOOST_AUTO_TEST_CASE(set_frame_bounds_the_fold_by_the_own_rows_part) {
+    auto core = test_utils::core_with_gate(0);
+    core->scaled_count = 9;
+    Layer layer(core);
+    BOOST_TEST(layer.traversal().fold_limit() == 9u);
+
+    const auto frame = std::make_shared<const RowFrame>(frame_of(4, 9, {4, 6, 8}));
+    layer.set_frame(frame, nullptr);
+    BOOST_TEST(layer.frame() == frame.get());
+    BOOST_TEST(layer.own_cos() == nullptr);
+    BOOST_TEST(layer.traversal().own_cos() == nullptr);
+    BOOST_TEST(layer.traversal().fold_limit() == 9u);
+
+    const auto own = std::make_shared<const CosMask>(CosMask{.blocks = {{0, 0b1010000}}, .total_count = 2});
+    layer.set_frame(frame, own);
+    BOOST_TEST(layer.own_cos() == own.get());
+    BOOST_TEST(layer.traversal().own_cos() == own.get());
+    BOOST_TEST(layer.traversal().fold_limit() == 4u);
+}
+
 // Frame floor 2, end 7, survivors {3, 5, 6}: the moves between a frame's numbering and the final one.
 BOOST_AUTO_TEST_CASE(frame_edge_moves_on_a_compacted_frame) {
     const RowFrame frame = frame_of(2, 7, {3, 5, 6});
