@@ -37,6 +37,8 @@
 #include "monoprop/TypeAliases.h"
 #include "monoprop/algebra/MajoranaAlgebra.h" // indices_to_bitset
 #include "monoprop/detail/evolution/CosineRecompute.h"
+#include "monoprop/detail/evolution/CosineRecomputeCallbacks.h"
+#include "monoprop/detail/evolution/LayerReplay.h"
 #include "monoprop/detail/evolution/RowFrameSweep.h"
 #include "monoprop/detail/operator/InvertedIndex.h"
 #include "monoprop/detail/operator/MPOperator.h"
@@ -371,6 +373,33 @@ struct TwoFrames {
 
 } // namespace
 
+// The layers of one frame share it, so its bytes count once, and total_bytes() includes them.
+BOOST_AUTO_TEST_CASE(graph_memory_counts_each_row_frame_once) {
+    for (const bool schrodinger : {false, true}) {
+        BOOST_TEST_CONTEXT("schrodinger " << schrodinger) {
+            const auto unframed = test_utils::graph_with_gates(schrodinger, 4).storage_memory_usage();
+            BOOST_TEST(unframed.row_frame_bytes == 0u);
+
+            TwoFrames g(schrodinger);
+            const auto bytes = [](const RowFrame &frame) {
+                return sizeof(RowFrame) + (frame.survivors.capacity() * sizeof(TermIndex));
+            };
+            auto framed = g.graph.storage_memory_usage();
+            BOOST_TEST(framed.row_frame_bytes == bytes(*g.a) + bytes(*g.b));
+            BOOST_TEST(framed.total_bytes() == unframed.total_bytes() + framed.row_frame_bytes);
+
+            // Shards add up.
+            const size_t one = framed.row_frame_bytes;
+            framed += g.graph.storage_memory_usage();
+            BOOST_TEST(framed.row_frame_bytes == 2 * one);
+
+            // An identity frame lists no survivors.
+            g.set_b(frame_of(5, 7, {5, 6}));
+            BOOST_TEST(g.graph.storage_memory_usage().row_frame_bytes == bytes(*g.a) + sizeof(RowFrame));
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(frame_sweep_finds_the_edges_in_both_storage_orders) {
     for (const bool schrodinger : {false, true}) {
         BOOST_TEST_CONTEXT("schrodinger " << schrodinger) {
@@ -474,6 +503,73 @@ BOOST_AUTO_TEST_CASE(a_forward_sweep_saves_only_retired_rows) {
             BOOST_TEST(saved.marks.empty());
             frames::cross_edge(x, {.leave = &compacted}, with_build_time, in, out, &saved);
             BOOST_TEST(saved.values == (VecD{2, 4}), boost::test_tools::per_element());
+        }
+    }
+}
+
+/*
+ * A layer's record holds the rows the layer below rotated where the operator has them after the edge between the two.
+ * The rows the reverse pass takes back at that edge are left out: with build time the retired ones, against it every
+ * row of the frame left.
+ */
+BOOST_AUTO_TEST_CASE(pre_layer_records_follow_the_rows_across_an_edge) {
+    const auto rotating = [](const VecZ &rows) {
+        std::vector<CrossRankPartnerData> partners(2);
+        auto &partner = partners[1];
+        partner.sin_send_indices.assign(rows.begin(), rows.end());
+        for (const size_t row : rows) {
+            partner.sin_recv_entries.push_back({row, 1});
+        }
+        partner.in_count = rows.size();
+        return build_layer_storage_unified(partners, /*my_rank=*/0);
+    };
+    const VecD op{100, 101, 102, 103, 104, 105, 106, 107, 108};
+    for (const bool schrodinger : {false, true}) {
+        BOOST_TEST_CONTEXT("schrodinger " << schrodinger) {
+            TwoFrames g(schrodinger);
+            // Layer 0 and 1 share the frame left at edge 2: A, keeping {3, 5, 6} of [2, 7), or B's [5, 9).
+            g.graph.get_layer(0).set_core(rotating({1, 6}));
+            g.graph.get_layer(1).set_core(rotating(schrodinger ? VecZ{0, 3, 6} : VecZ{0, 3, 4, 6}));
+            const MPGraphView view = g.graph.replay_view();
+            const frames::FrameSweep sweep(view, false);
+            const std::vector<uint8_t> wanted{0,
+                                              replay::kRecordRotationsBelow,
+                                              replay::kRecordRotationsBelow | replay::kRecordCosineSet,
+                                              0};
+            const LayerCosIndices cos_inds = [](size_t layer, std::vector<TermIndex> &out) {
+                BOOST_TEST(layer == 2u);
+                out.push_back(8);
+            };
+
+            replay::CosRecords records;
+            replay::reset_records(records, view.layers());
+            for (size_t i = 0; i < view.layers(); ++i) {
+                replay::record_pre_layer(records,
+                                         wanted,
+                                         view,
+                                         cos_inds,
+                                         i,
+                                         op,
+                                         sweep.edge(i),
+                                         sweep.with_build_time());
+            }
+            replay::close_records(records, view.layers());
+
+            // Layer 1 follows no edge. Layer 2 with build time: 3 and 6 went down to 2 and 4, and 4 is retired. Against
+            // it: 3 went up to A's row 5, and 6 is one of B's.
+            const std::vector<TermIndex> rows =
+                schrodinger ? std::vector<TermIndex>{1, 6, 0, 5, 8} : std::vector<TermIndex>{1, 6, 0, 2, 4, 8};
+            BOOST_TEST(records.indices == rows, boost::test_tools::per_element());
+            BOOST_TEST_REQUIRE(records.values.size() == rows.size());
+            for (size_t k = 0; k < rows.size(); ++k) {
+                BOOST_TEST(records.values[k] == op[rows[k]]);
+            }
+            BOOST_TEST(replay::layer_record_in(records, 0).count == 0u);
+            BOOST_TEST(replay::layer_record_in(records, 1).count == 2u);
+            const auto across = replay::layer_record_in(records, 2);
+            BOOST_TEST(across.count == rows.size() - 2);
+            BOOST_TEST(across.indices == records.indices.data() + 2);
+            BOOST_TEST(replay::layer_record_in(records, 3).count == 0u);
         }
     }
 }
