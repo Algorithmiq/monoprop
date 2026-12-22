@@ -19,6 +19,7 @@
 #include <cmath>
 #include <complex>
 #include <iterator>
+#include <numbers>
 #include <numeric>
 #include <optional>
 #include <stdexcept>
@@ -435,6 +436,45 @@ BOOST_AUTO_TEST_CASE(blockwise_gradient_matches_finite_differences) {
                     down[i] -= step;
                     const double fd = (sim.expectation_value(up) - sim.expectation_value(down)) / (2 * step);
                     BOOST_TEST(std::abs(grad[i] - fd) < 1e-6);
+                }
+            }
+        }
+    }
+}
+
+/*
+ * The same where the cosines nearly vanish: the reverse pass then cannot undo a layer from its output and needs the
+ * recorded pre-layer values (record_pre_layer()). The energy uses no records, so its differences check them
+ * independently. Which rows a record names across an edge is pre_layer_records_follow_the_rows_across_an_edge's part.
+ */
+BOOST_AUTO_TEST_CASE(blockwise_gradient_survives_vanishing_cosines) {
+    const auto [monos, mapping, coeffs, blocks, angles] = two_pass_circuit();
+    VecD signs;
+    std::ranges::transform(coeffs, std::back_inserter(signs), [](double c) { return std::copysign(1.0, c); });
+    for (const double cosine : {1e-3, 1e-7, 1e-10, 1e-13}) {
+        // |cos(2 * param)| is about `cosine` or 0.3, in turn.
+        VecD params(angles.size());
+        for (size_t i = 0; i < params.size(); ++i) {
+            params[i] = (std::numbers::pi / 4) - (0.5 * (i % 3 == 1 ? 0.3 : cosine));
+        }
+        for (const auto schrodinger_cutoff : kPictures) {
+            for (const size_t shards : {size_t{1}, size_t{3}}) {
+                BOOST_TEST_CONTEXT("cosine " << cosine << ", schrodinger_cutoff " << schrodinger_cutoff.value_or(0)
+                                             << ", shards " << shards) {
+                    auto sim = make_block_sim(2, shards, schrodinger_cutoff);
+                    sim.build_graph(monos, mapping, signs, std::nullopt, std::nullopt, std::nullopt, blocks);
+                    BOOST_TEST_REQUIRE(sim.operator_memory_usage().retired_rows > 0u);
+                    const VecD grad = sim.expectation_value_and_gradient(params).second;
+                    BOOST_TEST_REQUIRE(grad.size() == params.size());
+                    constexpr double step = 1e-4;
+                    for (size_t i = 0; i < params.size(); ++i) {
+                        VecD up = params;
+                        VecD down = params;
+                        up[i] += step;
+                        down[i] -= step;
+                        const double fd = (sim.expectation_value(up) - sim.expectation_value(down)) / (2 * step);
+                        BOOST_TEST(std::abs(grad[i] - fd) < 1e-6);
+                    }
                 }
             }
         }
