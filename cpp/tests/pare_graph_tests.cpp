@@ -186,7 +186,8 @@ BOOST_AUTO_TEST_CASE(pare_graph_sweeps_newest_first_in_every_storage_order) {
                     visited.push_back(graph->get_layer(i).core().gate_index);
                     return {};
                 };
-                static_cast<void>(pare_graph(*graph, {}, 0, schrodinger, MPI_COMM_SELF, provider));
+                const MPGraph pared = pare_graph(*graph, {}, 0, schrodinger, MPI_COMM_SELF, provider);
+                BOOST_TEST(pared.newest_first() == graph->newest_first());
                 BOOST_TEST(visited == (std::vector<size_t>{3, 2, 1, 0}), boost::test_tools::per_element());
             }
         }
