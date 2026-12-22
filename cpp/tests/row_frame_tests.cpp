@@ -129,6 +129,38 @@ BOOST_AUTO_TEST_CASE(operator_index_compact_tail_renumbers_survivors) {
     BOOST_TEST((store.row(6) == row_monomial(2)));
 }
 
+// Removing most spilled rows leaves the spill map's buckets sized for all of them until release_slack().
+BOOST_AUTO_TEST_CASE(operator_index_release_slack_shrinks_the_spill_map) {
+    constexpr size_t num_rows = 1024; // half of them spilled
+    std::vector<MSet> terms;
+    for (size_t r = 0; r < num_rows; ++r) {
+        terms.push_back(row_monomial(r));
+    }
+    auto op = kernel_test::make_op<N>(terms);
+    auto &store = *op.store;
+    std::vector<TermIndex> survivors;
+    for (size_t r = 0; r < num_rows; ++r) {
+        if (r % 64 == 1) {
+            survivors.push_back(static_cast<TermIndex>(r));
+        }
+        else {
+            store.erase_row(r);
+        }
+    }
+    store.compact_tail(0, survivors);
+    BOOST_TEST_REQUIRE(store.overflow_size() == survivors.size());
+    BOOST_TEST_REQUIRE(store.overflow_buckets() >= num_rows / 2);
+
+    store.release_slack();
+
+    BOOST_TEST(store.overflow_buckets() <= 4 * survivors.size());
+    BOOST_TEST(store.slack_copy_bytes() == 0u);
+    for (size_t k = 0; k < survivors.size(); ++k) {
+        BOOST_TEST((store.row(k) == row_monomial(survivors[k])));
+        BOOST_TEST(store.find(row_monomial(survivors[k])).value_or(num_rows) == k);
+    }
+}
+
 // Truncating the index and appending the compacted rows gives the index a rebuild of the compacted store would, in
 // dense and sparse columns alike.
 BOOST_AUTO_TEST_CASE(inverted_index_truncate_then_append_matches_rebuild) {

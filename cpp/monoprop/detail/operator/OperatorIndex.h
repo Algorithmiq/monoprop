@@ -460,8 +460,9 @@ public:
         rows_.resize(size_ * stride_);
     }
 
-    /*! @brief Gives back the capacity a compaction left: the row array when it holds more than twice the live rows, and
-     *  the lookup when a smaller table takes them. Each holds its old and new block at once.
+    /*! @brief Gives back the capacity a compaction left: the row array when it holds more than twice the live rows, the
+     *  lookup when a smaller table takes them, and the spill map's buckets when most are spare. Each holds its old and
+     *  new block at once.
      */
     auto release_slack() -> void {
         if (rows_slack_()) {
@@ -477,13 +478,20 @@ public:
                 }
             }
         }
+        if (overflow_slack_()) {
+            overflow_.rehash(0); // the fewest buckets its entries need
+        }
     }
 
-    /*! @brief The bytes release_slack() allocates. */
+    /*! @brief About the bytes release_slack() allocates: the spill map picks its own bucket count. */
     [[nodiscard]] auto slack_copy_bytes() const -> size_t {
         return (rows_slack_() ? rows_.size() * sizeof(PosT) : 0)
-               + (table_slack_() ? slots_for_(table_.count + 1) * sizeof(Slot) : 0);
+               + (table_slack_() ? slots_for_(table_.count + 1) * sizeof(Slot) : 0)
+               + (overflow_slack_() ? overflow_.size() * sizeof(void *) : 0);
     }
+
+    /*! @brief Buckets of the spill map; observable so a test can check release_slack(). */
+    [[nodiscard]] auto overflow_buckets() const -> size_t { return overflow_.bucket_count(); }
 
     /*! @brief Number of rows reachable through the lookup; size() minus the erased rows. */
     [[nodiscard]] auto indexed_count() const -> size_t { return table_.count; }
@@ -582,6 +590,10 @@ private:
 
     [[nodiscard]] auto rows_slack_() const -> bool { return rows_.capacity() > 2 * rows_.size(); }
     [[nodiscard]] auto table_slack_() const -> bool { return slots_for_(table_.count + 1) < table_.slots.size(); }
+    // Four times the entries: a map grown by insertion alone stays below that, whichever bucket counts it picks.
+    [[nodiscard]] auto overflow_slack_() const -> bool {
+        return overflow_.bucket_count() > std::max<size_t>(kMinSlots, 4 * overflow_.size());
+    }
 
     [[nodiscard]] auto capacity() const -> size_t { return rows_.capacity() / stride_; }
     auto reserve_rows(size_t n) -> void { rows_.reserve(n * stride_); }
