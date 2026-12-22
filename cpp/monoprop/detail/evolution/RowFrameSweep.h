@@ -34,8 +34,8 @@
  *
  * The gradient's reverse pass un-evolves the operator against the direction of its forward sweep, which cannot recover
  * the rows a gather or eject dropped. The forward sweep saves them when it leaves a frame (FrameCheckpoints), and the
- * reverse pass puts them back when it enters the frame again: around a gather only the retired rows (survivors come
- * back from where the later layers left them), around an eject the whole frame.
+ * reverse pass puts them back when it enters the frame again. The survivors come back from where they went: around a
+ * gather the later layers left them in place, around an eject they are in the forward sweep's output.
  *
  * Frame-less layers (built before their shard first compacted) precede every framed layer in build order, and their
  * rows lie below every frame floor, so they need nothing. A graph with no frames sweeps exactly as without this file.
@@ -49,6 +49,7 @@
 #include <utility>
 #include <vector>
 
+#include "monoprop/MPFunctions.h"
 #include "monoprop/MPGraph.h"
 #include "monoprop/TypeAliases.h"
 
@@ -143,14 +144,14 @@ private:
     size_t first_floor_ = std::numeric_limits<size_t>::max(); //!< The lowest frame floor.
 };
 
-//! row_across(): a row whose value the reverse pass takes back from a frame checkpoint instead.
+//! row_across(): a row whose value the reverse pass takes back when it enters the row's frame again.
 inline constexpr size_t row_checkpointed = std::numeric_limits<size_t>::max();
 
 /*!
  * \brief Where `row` of the layer the sweep stepped before `edge` is once the sweep has crossed it, or row_checkpointed
- *        when the reverse pass takes its value back from a frame checkpoint (FrameCheckpoints) before it reads it.
+ *        when the reverse pass takes its value back (cross_reverse_edge()) before it reads it.
  *
- * With build time, rows the gather dropped are checkpointed; against it, every row of the frame left.
+ * With build time, those are the rows the gather dropped; against it, every row of the frame left.
  */
 inline auto row_across(size_t row, const Edge &edge, bool with_build_time) -> size_t {
     if (with_build_time) {
@@ -243,7 +244,8 @@ inline auto eject(std::span<const double> x, const RowFrame &frame, std::span<do
 }
 
 /*!
- * \brief The rows of frames a forward sweep left, saved for its reverse pass, which takes them back last first.
+ * \brief The retired rows of the compacted frames a forward sweep left, saved for its reverse pass, which takes them
+ *        back last first. An identity frame retires none and is not saved.
  */
 struct FrameCheckpoints {
     VecD values;               //!< Saved rows, frame after frame.
@@ -255,15 +257,9 @@ struct FrameCheckpoints {
         marks.clear();
     }
 
-    //! Save `x` over the frame's rows [floor, end), or over its retired rows only (ascending) when `retired_only`.
-    auto push(std::span<const double> x, const RowFrame &frame, bool retired_only) -> void {
+    //! Save `x` over the retired rows of `frame`, a compacted one, ascending.
+    auto push(std::span<const double> x, const RowFrame &frame) -> void {
         marks.push_back(values.size());
-        if (!retired_only) {
-            values.insert(values.end(),
-                          x.begin() + static_cast<std::ptrdiff_t>(frame.floor),
-                          x.begin() + static_cast<std::ptrdiff_t>(frame.end));
-            return;
-        }
         size_t next = 0;
         for (auto r = static_cast<size_t>(frame.floor); r < frame.end; ++r) {
             if (next < frame.survivors.size() && frame.survivors[next] == r) {
@@ -287,19 +283,11 @@ struct FrameCheckpoints {
 };
 
 /*!
- * \brief Whether the forward sweep saves `frame` when it leaves it: with build time only a compacted frame drops rows
- *        (its retired ones are saved), against it a later frame may overwrite any frame's rows (all are saved).
- */
-inline auto saves(const RowFrame &frame, bool with_build_time) -> bool {
-    return frame.compacted || !with_build_time;
-}
-
-/*!
  * \brief One edge of a plain sweep of `x`, the vector being evolved, from `in`.
  * \param x      The working vector, width() long.
  * \param in     The sweep's input, in the final numbering.
  * \param out    Against build time: the output in the final numbering, which ejected rows are written to.
- * \param saved  If not null, the frames left are saved for a reverse pass.
+ * \param saved  If not null, the retired rows of the frames left are saved for a reverse pass.
  */
 inline auto cross_edge(std::span<double> x,
                        const Edge &edge,
@@ -308,8 +296,8 @@ inline auto cross_edge(std::span<double> x,
                        std::span<double> out,
                        FrameCheckpoints *saved = nullptr) -> void {
     if (edge.leave != nullptr) {
-        if (saved != nullptr && saves(*edge.leave, with_build_time)) {
-            saved->push(x, *edge.leave, with_build_time);
+        if (saved != nullptr && edge.leave->compacted) {
+            saved->push(x, *edge.leave);
         }
         if (with_build_time) {
             gather<double>(x, *edge.leave);
@@ -332,18 +320,22 @@ inline auto cross_edge(std::span<double> x,
  * \brief One edge of the gradient's reverse pass, which runs against its forward sweep: `op` is un-evolved, `state`
  *        evolved, and `saved` holds what the forward sweep saved.
  * \param forward_with_build_time Whether the forward sweep ran with build time.
- * \param state_in                The reverse pass's state input, in the final numbering.
+ * \param op_out                  Against build time: the forward sweep's output, at least kept_end() long for every
+ *                                frame. Each final row is written once, so it still holds what the ejects left.
+ * \param state_in                The reverse pass's state input, in the final numbering; read only when the forward
+ *                                sweep ran against build time.
  */
 inline auto cross_reverse_edge(std::span<double> op,
                                std::span<double> state,
                                const Edge &edge,
                                bool forward_with_build_time,
-                               std::span<const double> state_in,
+                               std::span<const double> op_out,
+                               const EvalState &state_in,
                                FrameCheckpoints &saved) -> void {
     if (forward_with_build_time) {
         // Against build time: leaving a frame at its start needs nothing; entering one at its end undoes the gather.
         if (edge.enter != nullptr) {
-            if (saves(*edge.enter, true)) {
+            if (edge.enter->compacted) {
                 ungather<double>(op, *edge.enter, saved.top());
                 saved.pop();
             }
@@ -351,16 +343,23 @@ inline auto cross_reverse_edge(std::span<double> op,
         }
         return;
     }
-    // With build time: leaving a frame at its end gathers; entering one at its start takes back what the eject left.
+    // With build time: leaving a frame at its end gathers; entering one at its start takes the kept rows from the final
+    // numbering and moves them up to their places in the frame.
     if (edge.leave != nullptr) {
         gather<double>(op, *edge.leave);
         gather<double>(state, *edge.leave);
     }
     if (edge.enter != nullptr) {
-        const auto rows = saved.top();
-        std::copy(rows.begin(), rows.end(), op.begin() + static_cast<std::ptrdiff_t>(edge.enter->floor));
-        saved.pop();
-        inject(state, *edge.enter, state_in);
+        const RowFrame &entered = *edge.enter;
+        const auto floor = static_cast<size_t>(entered.floor);
+        const auto kept = static_cast<size_t>(entered.kept_end()) - floor;
+        std::ranges::copy(op_out.subspan(floor, kept), op.subspan(floor).begin());
+        state_in.read_rows(floor, state.subspan(floor, kept));
+        if (entered.compacted) {
+            ungather<double>(op, entered, saved.top());
+            saved.pop();
+        }
+        ungather<double>(state, entered);
     }
 }
 
@@ -397,9 +396,10 @@ inline auto carry_past_frames(const FrameSweep &sweep, size_t rows, std::span<co
  *
  * begin() sizes the vector; cross(p) crosses edge p, before step p and once more after the last step (p = L). Then
  * result() is the swept vector in the final numbering, and take_result() moves it into the working vector at its own
- * length. A sweep begun with `save` (the gradient's forward pass) also saves the frames it leaves, and leaves the
+ * length. A sweep begun with `save` (the gradient's forward pass) also saves the rows its frames retire, and leaves the
  * working vector at its width for the reverse pass, which begin_reverse() and cross_reverse() take back across the
- * same edges. With no frames every call leaves the vectors as they are.
+ * same edges; the reverse pass reads result(), so it must not change in between. With no frames every call leaves the
+ * vectors as they are.
  *
  * A view may stop short of the graph's last frame. The input's rows past the view's own (FrameSweep::carried_from())
  * then go to the result unchanged, as they do where no layer is framed.
@@ -411,7 +411,7 @@ public:
      * \param x      The working vector, a copy of `in`; resized to the frames' width.
      * \param in     The sweep's input, in the final numbering; must outlive the sweep. Only inject reads it, and only
      *               with build time.
-     * \param save   Whether to save the frames left, for a reverse pass.
+     * \param save   Whether to save the frames' retired rows, for a reverse pass.
      */
     auto begin(const FrameSweep &frames, VecD &x, std::span<const double> in, bool save) -> void {
         frames_.emplace(frames);
@@ -420,7 +420,8 @@ public:
         save_ = save;
         saved_.clear();
         if (frames.active()) {
-            out_.assign(frames.with_build_time() ? 0 : rows_, 0.0);
+            // Every frame's kept rows fit, also past a short input's end: the reverse pass reads them back.
+            out_.assign(frames.with_build_time() ? 0 : std::max(rows_, frames.carried_from()), 0.0);
             if (!frames.with_build_time()) {
                 carry_past_frames(frames, rows_, x, out_);
             }
@@ -450,7 +451,8 @@ public:
         return edge;
     }
 
-    //! After cross(L): the swept vector in the final numbering, `x` or, against build time, the sweep's output.
+    //! After cross(L): the swept vector in the final numbering, `x` or, against build time, the sweep's output. It may
+    //! be longer than the input.
     [[nodiscard]] auto result(const VecD &x) const -> const VecD & { return ejects() ? out_ : x; }
 
     //! After cross(L): `x` becomes result(), at its own length.
@@ -458,19 +460,21 @@ public:
         if (ejects()) {
             std::swap(x, out_);
         }
-        else if (frames_->active()) {
+        if (frames_->active()) {
             x.resize(rows_);
         }
     }
 
-    //! The reverse pass's state input is `state`, in the final numbering; `state` is resized to the frames' width.
-    auto begin_reverse(VecD &state) -> void {
+    /*!
+     * \brief Start the reverse pass.
+     * \param state    The working state, a dense copy of `state_in`; resized to the frames' width.
+     * \param state_in The reverse pass's state input, in the final numbering; must outlive the reverse pass.
+     */
+    auto begin_reverse(VecD &state, const EvalState &state_in) -> void {
         if (!frames_->active()) {
             return;
         }
-        if (ejects()) {
-            state_in_ = state;
-        }
+        state_in_ = &state_in;
         state.resize(frames_->width(state.size()), 0.0);
     }
 
@@ -488,20 +492,21 @@ public:
                            state,
                            {.leave = forward.enter, .enter = forward.leave},
                            frames.with_build_time(),
-                           state_in_,
+                           out_,
+                           *state_in_,
                            saved_);
     }
 
 private:
     [[nodiscard]] auto ejects() const -> bool { return frames_->active() && !frames_->with_build_time(); }
 
-    std::optional<FrameSweep> frames_; //!< The sweep's edges, set by begin().
-    std::span<const double> in_;       //!< The sweep's input, in the final numbering; read only by inject.
-    size_t rows_ = 0;                  //!< The store's rows, the length of the input and the result.
-    bool save_ = false;                //!< Whether the forward sweep saves the frames it leaves.
-    VecD out_;                         //!< Against build time: the result, in the final numbering.
-    FrameCheckpoints saved_;           //!< The frames the forward sweep left, for the reverse pass.
-    VecD state_in_;                    //!< The reverse pass's state input, when it injects frames.
+    std::optional<FrameSweep> frames_;    //!< The sweep's edges, set by begin().
+    std::span<const double> in_;          //!< The sweep's input, in the final numbering; read only by inject.
+    size_t rows_ = 0;                     //!< The store's rows, the length of the input and the result.
+    bool save_ = false;                   //!< Whether the forward sweep saves its frames' retired rows.
+    VecD out_;                            //!< Against build time: the result, in the final numbering.
+    FrameCheckpoints saved_;              //!< The retired rows of the frames left, for the reverse pass.
+    const EvalState *state_in_ = nullptr; //!< The reverse pass's state input, set by begin_reverse().
 };
 
 /*!

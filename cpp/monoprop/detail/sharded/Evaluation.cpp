@@ -399,7 +399,7 @@ struct EvaluationRun {
         const VecD &evolved = f.sweep.result(f.op);
         (*contributions)[t] = gradient ? inner_product(f.state, evolved) : request.state.dot(evolved);
         if (gradient) {
-            f.sweep.begin_reverse(f.state);
+            f.sweep.begin_reverse(f.state, request.state);
         }
     }
 

@@ -14,9 +14,11 @@
 
 #include "monoprop/MPFunctions.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <numeric>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -198,6 +200,22 @@ auto EvalState::scatter_into(VecD &out) const -> void {
     }
 }
 
+auto EvalState::read_rows(size_t first, std::span<double> out) const -> void {
+    std::ranges::fill(out, 0.0);
+    if (is_dense_) {
+        if (first < length_) {
+            const auto rows = std::span<const double>(values_).subspan(first);
+            std::ranges::copy(rows.first(std::min(rows.size(), out.size())), out.begin());
+        }
+        return;
+    }
+
+    const auto begin = std::ranges::lower_bound(rows_, first);
+    for (auto k = static_cast<size_t>(begin - rows_.begin()); k < rows_.size() && rows_[k] - first < out.size(); ++k) {
+        out[rows_[k] - first] = values_[k];
+    }
+}
+
 auto EvalState::indices_above(double threshold) const -> VecZ {
     if (is_dense_) {
         return monoprop::indices_above(values_, threshold);
@@ -270,7 +288,7 @@ auto ev_and_grad(const EvalRequest &request, mpi::Comm comm, const detail::CosCa
     const auto &parameter_mapping = request.parameter_mapping;
     // Local work between the per-layer exchanges and before the gradient allreduce.
     mpi::guard_distributed(comm, [&] {
-        sweep.begin_reverse(state_);
+        sweep.begin_reverse(state_, request.state);
         scratch.gradient.assign(request.params.size(), 0.0);
         for (size_t i = 0; i < parameter_mapping.size(); ++i) {
             const auto idx = parameter_mapping.size() - 1 - i;

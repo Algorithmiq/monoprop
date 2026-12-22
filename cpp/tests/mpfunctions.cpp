@@ -235,6 +235,28 @@ BOOST_AUTO_TEST_CASE(eval_state_scatter_into_overwrites_a_dirty_buffer) {
     BOOST_CHECK(from_dense == dense);
 }
 
+// read_rows() is a window onto the vector scatter_into() writes, zero past its end, whatever the buffer held.
+BOOST_AUTO_TEST_CASE(eval_state_read_rows_matches_the_dense_window) {
+    const auto dense = make_dense(kStateLength, kRows, kVals);
+    const auto sparse = EvalState::sparse(kStateLength, kRows, kVals);
+    for (size_t first = 0; first <= kStateLength + 1; ++first) {
+        for (size_t count = 0; count <= kStateLength + 2; ++count) {
+            BOOST_TEST_CONTEXT("first " << first << ", count " << count) {
+                VecD expected(count, 0.0);
+                for (size_t k = 0; k < count && first + k < kStateLength; ++k) {
+                    expected[k] = dense[first + k];
+                }
+                VecD from_sparse(count, 7.5);
+                sparse.read_rows(first, from_sparse);
+                BOOST_CHECK(from_sparse == expected);
+                VecD from_dense(count, 7.5);
+                EvalState::dense(dense).read_rows(first, from_dense);
+                BOOST_CHECK(from_dense == expected);
+            }
+        }
+    }
+}
+
 // indices_above() is the paring keep-set. It must match the dense scan for every threshold -- including
 // a negative one, where |0.0| > threshold keeps even the unscored rows.
 BOOST_AUTO_TEST_CASE(eval_state_indices_above_matches_the_dense_scan) {
