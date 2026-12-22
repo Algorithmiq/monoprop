@@ -116,14 +116,39 @@ BOOST_AUTO_TEST_CASE(mp_graph_slice_view_schrodinger_reversed_window) {
     BOOST_CHECK_EQUAL(view.get_layer_traversal(2).gate_index(), 2U);
 }
 
+// A Schrödinger slice is stored oldest first, so slicing it again follows its storage order, not its picture.
+BOOST_AUTO_TEST_CASE(mp_graph_slice_of_a_schrodinger_slice_follows_its_storage_order) {
+    auto graph = graph_with_gates(/*schrodinger=*/true, 5);
+    auto sliced = graph.slice_graph(4, /*contract=*/false);
+    BOOST_REQUIRE(sliced.is_schrodinger());
+    BOOST_REQUIRE(!sliced.newest_first());
+
+    const auto view = sliced.slice_view(3);
+    BOOST_REQUIRE_EQUAL(view.layers(), 3U);
+    BOOST_CHECK(view.build_order());
+    for (std::size_t i = 0; i < 3; ++i) {
+        BOOST_CHECK_EQUAL(view.get_layer_traversal(i).gate_index(), i);
+    }
+
+    auto twice = sliced.slice_graph(2, /*contract=*/true);
+    BOOST_CHECK(!twice.newest_first());
+    BOOST_REQUIRE_EQUAL(twice.layers(), 2U);
+    BOOST_CHECK_EQUAL(twice.get_layer_traversal(0).gate_index(), 0U);
+    BOOST_CHECK_EQUAL(twice.get_layer_traversal(1).gate_index(), 1U);
+    // Contracting drops the two oldest layers, which a newest-first slice would have kept.
+    BOOST_REQUIRE_EQUAL(sliced.layers(), 2U);
+    BOOST_CHECK_EQUAL(sliced.get_layer_traversal(0).gate_index(), 2U);
+    BOOST_CHECK_EQUAL(sliced.get_layer_traversal(1).gate_index(), 3U);
+}
+
 BOOST_AUTO_TEST_CASE(mp_graph_view_reverse_flag_flips_index_mapping) {
     std::vector<Layer> layers;
     for (std::size_t g = 10; g < 14; ++g) {
         layers.push_back(layer_with_gate(g)); // [10,11,12,13]
     }
 
-    const MPGraphView fwd(layers, /*base=*/0, /*count=*/4, /*reverse=*/false);
-    const MPGraphView rev(layers, /*base=*/0, /*count=*/4, /*reverse=*/true);
+    const MPGraphView fwd(layers, /*base=*/0, /*count=*/4, /*reverse=*/false, /*build_order=*/true);
+    const MPGraphView rev(layers, /*base=*/0, /*count=*/4, /*reverse=*/true, /*build_order=*/true);
     for (std::size_t i = 0; i < 4; ++i) {
         BOOST_CHECK_EQUAL(fwd.get_layer_traversal(i).gate_index(), 10U + i);
         BOOST_CHECK_EQUAL(rev.get_layer_traversal(i).gate_index(), 13U - i);
