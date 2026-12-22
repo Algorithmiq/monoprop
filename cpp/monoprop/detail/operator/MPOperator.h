@@ -345,21 +345,33 @@ struct MPOperator {
     }
 
     // The coefficient and state vectors' spare capacity given back (release_spare_capacity()). Large vectors keep
-    // their blocks; a small one is copied down, holding its old and new block at once.
+    // their blocks; a small one is copied down, holding its old and new block at once. After a compaction the store and
+    // the inverted index are sized for the largest block, so they give back what the live rows do not need.
     auto release_slack() -> void {
+        if (compacted()) {
+            store->release_slack();
+            if (inverted_index_.has_value()) {
+                inverted_index_->release_slack();
+            }
+        }
         release_spare_capacity(op_coeffs);
         release_spare_capacity(state_rows_);
         release_spare_capacity(state_vals_);
         release_spare_capacity(state_coeffs);
     }
 
-    // The bytes release_slack() copies: every vector with spare capacity not released in place is copied whole.
+    // The bytes release_slack() copies: every vector with spare capacity not released in place is copied whole, and a
+    // compacted store and inverted index as they report.
     [[nodiscard]] auto slack_copy_bytes() const noexcept -> size_t {
         const auto copied = [](const auto &v) {
             const bool copies = v.capacity() > v.size() && !releases_in_place(v.capacity() * sizeof(v[0]));
             return copies ? v.size() * sizeof(v[0]) : 0uz;
         };
-        return copied(op_coeffs) + copied(state_rows_) + copied(state_vals_) + copied(state_coeffs);
+        const size_t rows =
+            compacted()
+                ? store->slack_copy_bytes() + (inverted_index_.has_value() ? inverted_index_->slack_copy_bytes() : 0uz)
+                : 0uz;
+        return rows + copied(op_coeffs) + copied(state_rows_) + copied(state_vals_) + copied(state_coeffs);
     }
 
     // Throws OperatorTermNotFound for the first term update_initial_operator() cannot take, changing nothing:

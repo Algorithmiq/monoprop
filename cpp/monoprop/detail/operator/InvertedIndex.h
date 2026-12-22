@@ -224,6 +224,30 @@ struct InvertedIndex {
         }
     }
 
+    //! Give back the capacity truncate() left: every vector holding more than twice its entries shrinks to fit.
+    auto release_slack() -> void {
+        const auto fit = [](auto &v) {
+            if (v.capacity() > 2 * v.size()) {
+                v.shrink_to_fit();
+            }
+        };
+        for (auto &col : cols) {
+            fit(col.words);
+            fit(col.set_rows);
+        }
+        fit(row_parity_);
+    }
+
+    //! An upper bound on the bytes release_slack() allocates.
+    [[nodiscard]] auto slack_copy_bytes() const -> size_t {
+        const auto copied = [](const auto &v) { return v.capacity() > 2 * v.size() ? v.size() * sizeof(v[0]) : 0uz; };
+        size_t total = copied(row_parity_);
+        for (const auto &col : cols) {
+            total += copied(col.words) + copied(col.set_rows);
+        }
+        return total;
+    }
+
     auto memory_bytes() const -> size_t {
         size_t total = 0;
         for (const auto &col : cols) {

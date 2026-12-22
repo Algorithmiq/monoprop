@@ -409,6 +409,50 @@ auto resident_pages(const double *first, const double *last) -> size_t {
 }
 #endif
 
+// After a block end removes most rows, release_slack() sizes the row array, the lookup and the inverted index to the
+// live rows, which stay findable.
+BOOST_AUTO_TEST_CASE(mp_operator_release_slack_shrinks_a_compacted_store) {
+    constexpr size_t rows = 4096;
+    constexpr size_t floor = 8;
+    detail::MPOperator<8> op;
+    const auto mono = [](size_t r) {
+        VecZ modes;
+        for (size_t b = 0; b < 16; ++b) {
+            if ((((r + 1) >> b) & 1U) != 0U) {
+                modes.push_back(b);
+            }
+        }
+        return indices_to_bitset<8>(modes);
+    };
+    for (size_t r = 0; r < rows; ++r) {
+        op.append_term(mono(r));
+        op.store->emplace(mono(r), r);
+    }
+    (void)op.inverted_index();
+    std::vector<TermIndex> survivors;
+    std::vector<TermIndex> retired;
+    for (size_t r = floor; r < rows; ++r) {
+        (r % 64 == 0 ? survivors : retired).push_back(static_cast<TermIndex>(r));
+    }
+    op.compact_block(floor, survivors, retired);
+    const auto before = detail::estimate_memory_usage<8>(op);
+    BOOST_TEST(op.slack_copy_bytes() > 0U);
+
+    op.release_slack();
+
+    BOOST_TEST(op.slack_copy_bytes() == 0U);
+    const auto after = detail::estimate_memory_usage<8>(op);
+    BOOST_TEST(after.operator_terms_bytes * 8 < before.operator_terms_bytes);
+    BOOST_TEST(after.indexing_bytes * 8 < before.indexing_bytes);
+    BOOST_TEST(after.inverted_index_bytes * 4 < before.inverted_index_bytes);
+    BOOST_TEST(op.size() == floor + survivors.size());
+    for (size_t r = 0; r < op.size(); ++r) {
+        const auto found = op.store->find(mono(r < floor ? r : survivors[r - floor]));
+        BOOST_TEST_REQUIRE(found.has_value());
+        BOOST_TEST(*found == r);
+    }
+}
+
 // A large vector's spare capacity is returned to the system in place: no copy (the block stays where it is), the
 // values stay, and the accounting reports the entries alone, as after a shrinking copy. A small vector is still copied
 // down to its size.
