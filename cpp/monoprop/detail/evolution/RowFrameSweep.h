@@ -45,7 +45,6 @@
 #include <cstddef>
 #include <limits>
 #include <span>
-#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -95,18 +94,14 @@ public:
     /*!
      * \brief The size a working vector needs, for a store of `rows` rows.
      *
-     * Every sweep sizes its vector here, so this checks the sweep's contract: no row lies above the last frame. The
-     * frames' edges overwrite [floor, end) in each frame's own numbering, so a row past the last frame's kept_end()
-     * would be lost. Every build closes its frame, so only a view that stops before the graph's last frame, or rows
-     * added outside a build, can break this.
-     * \throws std::invalid_argument If a layer is framed and `rows` is past the last frame's kept_end().
+     * The frames' edges overwrite [floor, end) in each frame's own numbering, so a sweep must carry the rows past the
+     * last frame around them: carried_from().
      */
-    [[nodiscard]] auto width(size_t rows) const -> size_t {
-        if (active_ && rows > kept_end_) {
-            throw std::invalid_argument("row-frame sweep: the coefficients have rows past the graph view's last frame");
-        }
-        return std::max(rows, max_end_);
-    }
+    [[nodiscard]] auto width(size_t rows) const -> size_t { return std::max(rows, max_end_); }
+
+    //! The first row, in the final numbering, past every frame. Rows from here on belong to layers the view stops
+    //! short of, so no layer of the view reads or writes them. Meaningful when active().
+    [[nodiscard]] auto carried_from() const -> size_t { return kept_end_; }
 
     //! Rows below this are in no frame (the store size when none is framed).
     [[nodiscard]] auto first_floor(size_t rows) const -> size_t { return active_ ? first_floor_ : rows; }
@@ -137,7 +132,7 @@ private:
     bool with_build_time_; //!< Whether layers are stepped in build order.
     bool active_ = false;  //!< Whether any layer is framed.
     size_t max_end_ = 0;   //!< The largest frame end, which width() covers.
-    size_t kept_end_ = 0;  //!< The last frame's kept_end(), past which no row may lie.
+    size_t kept_end_ = 0;  //!< The last frame's kept_end(); later rows are carried past.
     size_t first_floor_ = std::numeric_limits<size_t>::max(); //!< The lowest frame floor.
 };
 
@@ -379,9 +374,23 @@ inline auto finish_sweep(VecD &x, const FrameSweep &sweep, size_t rows, std::spa
 }
 
 /*!
+ * \brief Copy the rows of a store of `rows` rows past the view's last frame (FrameSweep::carried_from()) from `from`
+ *        to `to`, both in the final numbering. A sweep carries them around its edges, which reuse their places.
+ */
+inline auto carry_past_frames(const FrameSweep &sweep, size_t rows, std::span<const double> from, std::span<double> to)
+    -> void {
+    for (size_t r = sweep.carried_from(); r < rows; ++r) {
+        to[r] = from[r];
+    }
+}
+
+/*!
  * \brief A plain sweep of `coeffs` over `graph`: `step(coeffs, p)` steps the sweep's p-th layer (view layer p, or
  *        L - 1 - p with `down_view`), with every frame edge crossed in between. `coeffs` comes in and goes out in the
  *        final numbering, at its own length; a graph with no frames is stepped as is.
+ *
+ * The view may stop short of the graph's last frame: the input's rows past the view's own then come back unchanged,
+ * as they do where no layer is framed.
  */
 template <class Step>
 auto sweep(VecD coeffs, const MPGraphView &graph, bool down_view, Step &&step) -> VecD {
@@ -397,14 +406,20 @@ auto sweep(VecD coeffs, const MPGraphView &graph, bool down_view, Step &&step) -
     const bool with_time = frames.with_build_time();
     // Only inject reads the input, and only with build time.
     const VecD in = with_time ? coeffs : VecD{};
-    coeffs.resize(frames.width(rows), 0.0);
     VecD out(with_time ? 0 : rows, 0.0);
+    if (!with_time) {
+        carry_past_frames(frames, rows, coeffs, out);
+    }
+    coeffs.resize(frames.width(rows), 0.0);
     for (size_t p = 0; p < layers; ++p) {
         cross_edge(coeffs, frames.edge(p), with_time, in, out);
         step(coeffs, p);
     }
     cross_edge(coeffs, frames.edge(layers), with_time, in, out);
     finish_sweep(coeffs, frames, rows, out);
+    if (with_time) {
+        carry_past_frames(frames, rows, in, coeffs);
+    }
     return with_time ? std::move(coeffs) : std::move(out);
 }
 
