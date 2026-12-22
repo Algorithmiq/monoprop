@@ -99,18 +99,14 @@ public:
     /*!
      * \brief The size a working vector needs, for a store of `rows` rows.
      *
-     * Every sweep sizes its vector here, so this checks the sweep's contract: no row lies above the last frame. The
-     * frames' edges overwrite [floor, end) in each frame's own numbering, so a row past the last frame's kept_end()
-     * would be lost. Every build closes its frame, so only a view that stops before the graph's last frame, or rows
-     * added outside a build, can break this.
-     * \throws std::invalid_argument If a layer is framed and `rows` is past the last frame's kept_end().
+     * The frames' edges overwrite [floor, end) in each frame's own numbering, so a sweep must carry the rows past the
+     * last frame around them: carried_from().
      */
-    [[nodiscard]] auto width(size_t rows) const -> size_t {
-        if (active_ && rows > kept_end_) {
-            throw std::invalid_argument("row-frame sweep: the coefficients have rows past the graph view's last frame");
-        }
-        return std::max(rows, max_end_);
-    }
+    [[nodiscard]] auto width(size_t rows) const -> size_t { return std::max(rows, max_end_); }
+
+    //! The first row, in the final numbering, past every frame. Rows from here on belong to layers the view stops
+    //! short of, so no layer of the view reads or writes them. Meaningful when active().
+    [[nodiscard]] auto carried_from() const -> size_t { return kept_end_; }
 
     //! `rows` capped at the last frame's kept_end(): no row lies past it, so a count beyond names nothing.
     [[nodiscard]] auto store_rows(size_t rows) const -> size_t { return active_ ? std::min(rows, kept_end_) : rows; }
@@ -144,7 +140,7 @@ private:
     bool with_build_time_; //!< Whether layers are stepped in build order.
     bool active_ = false;  //!< Whether any layer is framed.
     size_t max_end_ = 0;   //!< The largest frame end, which width() covers.
-    size_t kept_end_ = 0;  //!< The last frame's kept_end(), past which no row may lie.
+    size_t kept_end_ = 0;  //!< The last frame's kept_end(); later rows are carried past.
     size_t first_floor_ = std::numeric_limits<size_t>::max(); //!< The lowest frame floor.
 };
 
@@ -394,6 +390,9 @@ inline auto finish_sweep(VecD &x, const FrameSweep &sweep, size_t rows, std::spa
  * length. A sweep begun with `save` (the gradient's forward pass) also saves the frames it leaves, and leaves the
  * working vector at its width for the reverse pass, which begin_reverse() and cross_reverse() take back across the
  * same edges. With no frames every call leaves the vectors as they are.
+ *
+ * A view may stop short of the graph's last frame. The input's rows past the view's own (FrameSweep::carried_from())
+ * then go to the result unchanged, as they do where no layer is framed.
  */
 class SweepState {
 public:
@@ -411,8 +410,11 @@ public:
         save_ = save;
         saved_.clear();
         if (frames.active()) {
-            x.resize(frames.width(rows_), 0.0);
             out_.assign(frames.with_build_time() ? 0 : rows_, 0.0);
+            if (!frames.with_build_time()) {
+                carry_(x, out_);
+            }
+            x.resize(frames.width(rows_), 0.0);
         }
     }
 
@@ -427,8 +429,13 @@ public:
         }
         const Edge edge = frames.edge(p);
         cross_edge(x, edge, frames.with_build_time(), in_, out_, save_ ? &saved_ : nullptr);
-        if (p == frames.layers() && !frames.with_build_time()) {
-            finish_sweep(x, frames, rows_, out_);
+        if (p == frames.layers()) {
+            if (frames.with_build_time()) {
+                carry_(in_, x);
+            }
+            else {
+                finish_sweep(x, frames, rows_, out_);
+            }
         }
         return edge;
     }
@@ -476,6 +483,13 @@ public:
     }
 
 private:
+    //! Copy the rows past the view's last frame from `from`, in the final numbering, to `to`.
+    auto carry_(std::span<const double> from, std::span<double> to) const -> void {
+        for (size_t r = frames_->carried_from(); r < rows_; ++r) {
+            to[r] = from[r];
+        }
+    }
+
     [[nodiscard]] auto ejects() const -> bool { return frames_->active() && !frames_->with_build_time(); }
 
     std::optional<FrameSweep> frames_; //!< The sweep's edges, set by begin().

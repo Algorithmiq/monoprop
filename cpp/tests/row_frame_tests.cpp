@@ -417,19 +417,21 @@ BOOST_AUTO_TEST_CASE(frame_sweep_round_trips_the_final_numbering) {
     }
 }
 
-// A view of the older frame alone sweeps a vector of that frame's kept rows, and rejects one holding later rows, which
-// the frame's own numbering would overwrite.
-BOOST_AUTO_TEST_CASE(frame_sweep_rejects_rows_past_the_views_last_frame) {
+// A view of the older frame alone sweeps that frame's kept rows and carries the later rows through unchanged, though
+// the frame's own numbering reuses their places.
+BOOST_AUTO_TEST_CASE(frame_sweep_carries_rows_past_the_views_last_frame) {
     for (const bool schrodinger : {false, true}) {
         const TwoFrames g(schrodinger);
         const MPGraphView view = g.graph.slice_view(2);
         for (const bool down : {false, true}) {
             BOOST_TEST_CONTEXT("schrodinger " << schrodinger << ", down " << down) {
-                const auto keep = [](VecD &, size_t) {};
-                const VecD kept{1, 2, 3, 4, 5};
-                BOOST_TEST(frames::sweep(kept, view, down, keep) == kept, boost::test_tools::per_element());
-                BOOST_CHECK_THROW(static_cast<void>(frames::sweep({1, 2, 3, 4, 5, 6, 7}, view, down, keep)),
-                                  std::invalid_argument);
+                const auto twice = [&](VecD &x, size_t) {
+                    std::for_each(x.begin(), x.begin() + g.a->end, [](double &v) { v *= 2.0; });
+                };
+                BOOST_TEST(frames::sweep({1, 2, 3, 4, 5}, view, down, twice) == (VecD{4, 8, 12, 16, 20}),
+                           boost::test_tools::per_element());
+                BOOST_TEST(frames::sweep({1, 2, 3, 4, 5, 6, 7}, view, down, twice) == (VecD{4, 8, 12, 16, 20, 6, 7}),
+                           boost::test_tools::per_element());
             }
         }
     }
