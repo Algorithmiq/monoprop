@@ -46,7 +46,6 @@
 #include <limits>
 #include <optional>
 #include <span>
-#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -382,6 +381,17 @@ inline auto finish_sweep(VecD &x, const FrameSweep &sweep, size_t rows, std::spa
 }
 
 /*!
+ * \brief Copy the rows of a store of `rows` rows past the view's last frame (FrameSweep::carried_from()) from `from`
+ *        to `to`, both in the final numbering. A sweep carries them around its edges, which reuse their places.
+ */
+inline auto carry_past_frames(const FrameSweep &sweep, size_t rows, std::span<const double> from, std::span<double> to)
+    -> void {
+    for (size_t r = sweep.carried_from(); r < rows; ++r) {
+        to[r] = from[r];
+    }
+}
+
+/*!
  * \brief One sweep of a working vector across its frames' edges, with the buffers it keeps between sweeps: a caller
  *        holding it across calls reuses their capacity.
  *
@@ -412,7 +422,7 @@ public:
         if (frames.active()) {
             out_.assign(frames.with_build_time() ? 0 : rows_, 0.0);
             if (!frames.with_build_time()) {
-                carry_(x, out_);
+                carry_past_frames(frames, rows_, x, out_);
             }
             x.resize(frames.width(rows_), 0.0);
         }
@@ -431,7 +441,7 @@ public:
         cross_edge(x, edge, frames.with_build_time(), in_, out_, save_ ? &saved_ : nullptr);
         if (p == frames.layers()) {
             if (frames.with_build_time()) {
-                carry_(in_, x);
+                carry_past_frames(frames, rows_, in_, x);
             }
             else {
                 finish_sweep(x, frames, rows_, out_);
@@ -483,13 +493,6 @@ public:
     }
 
 private:
-    //! Copy the rows past the view's last frame from `from`, in the final numbering, to `to`.
-    auto carry_(std::span<const double> from, std::span<double> to) const -> void {
-        for (size_t r = frames_->carried_from(); r < rows_; ++r) {
-            to[r] = from[r];
-        }
-    }
-
     [[nodiscard]] auto ejects() const -> bool { return frames_->active() && !frames_->with_build_time(); }
 
     std::optional<FrameSweep> frames_; //!< The sweep's edges, set by begin().
@@ -505,6 +508,9 @@ private:
  * \brief A plain sweep of `coeffs` over `graph`: `step(coeffs, p)` steps the sweep's p-th layer (view layer p, or
  *        L - 1 - p with `down_view`), with every frame edge crossed in between. `coeffs` comes in and goes out in the
  *        final numbering, at its own length; a graph with no frames is stepped as is.
+ *
+ * The view may stop short of the graph's last frame: the input's rows past the view's own then come back unchanged,
+ * as they do where no layer is framed.
  */
 template <class Step>
 auto sweep(VecD coeffs, const MPGraphView &graph, bool down_view, Step &&step) -> VecD {
