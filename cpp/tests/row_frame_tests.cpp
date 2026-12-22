@@ -18,6 +18,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -36,6 +37,8 @@
 #include "monoprop/TypeAliases.h"
 #include "monoprop/algebra/MajoranaAlgebra.h" // indices_to_bitset
 #include "monoprop/detail/evolution/CosineRecompute.h"
+#include "monoprop/detail/evolution/CosineRecomputeCallbacks.h"
+#include "monoprop/detail/evolution/LayerReplay.h"
 #include "monoprop/detail/evolution/RowFrameSweep.h"
 #include "monoprop/detail/operator/InvertedIndex.h"
 #include "monoprop/detail/operator/MPOperator.h"
@@ -326,21 +329,17 @@ BOOST_AUTO_TEST_CASE(row_across_maps_rows_over_an_edge) {
 }
 
 BOOST_AUTO_TEST_CASE(frame_checkpoints_are_last_in_first_out) {
-    const RowFrame a = frame_of(0, 2, {0, 1});
-    const RowFrame b = frame_of(1, 4, {1, 2, 3});
     const std::vector<double> x{1, 2, 3, 4};
+    const auto top = [](const frames::FrameCheckpoints &saved) { return VecD(saved.top().begin(), saved.top().end()); };
     frames::FrameCheckpoints saved;
-    saved.push(x, a, false);
-    saved.push(x, b, false);
-    BOOST_TEST((std::vector<double>(saved.top().begin(), saved.top().end()) == std::vector<double>{2, 3, 4}));
+    saved.push(x, frame_of(0, 4, {1, 3})); // retires rows 0 and 2
+    saved.push(x, frame_of(1, 4, {2}));    // retires rows 1 and 3
+    BOOST_TEST(top(saved) == (VecD{2, 4}), boost::test_tools::per_element());
     saved.pop();
-    BOOST_TEST((std::vector<double>(saved.top().begin(), saved.top().end()) == std::vector<double>{1, 2}));
+    BOOST_TEST(top(saved) == (VecD{1, 3}), boost::test_tools::per_element());
     saved.pop();
     BOOST_TEST(saved.marks.empty());
     BOOST_TEST(saved.values.empty());
-
-    saved.push(x, frame_of(0, 4, {1, 3}), true); // only the retired rows, 0 and 2
-    BOOST_TEST((std::vector<double>(saved.top().begin(), saved.top().end()) == std::vector<double>{1, 3}));
 }
 
 namespace {
@@ -373,6 +372,33 @@ struct TwoFrames {
 };
 
 } // namespace
+
+// The layers of one frame share it, so its bytes count once, and total_bytes() includes them.
+BOOST_AUTO_TEST_CASE(graph_memory_counts_each_row_frame_once) {
+    for (const bool schrodinger : {false, true}) {
+        BOOST_TEST_CONTEXT("schrodinger " << schrodinger) {
+            const auto unframed = test_utils::graph_with_gates(schrodinger, 4).storage_memory_usage();
+            BOOST_TEST(unframed.row_frame_bytes == 0u);
+
+            TwoFrames g(schrodinger);
+            const auto bytes = [](const RowFrame &frame) {
+                return sizeof(RowFrame) + (frame.survivors.capacity() * sizeof(TermIndex));
+            };
+            auto framed = g.graph.storage_memory_usage();
+            BOOST_TEST(framed.row_frame_bytes == bytes(*g.a) + bytes(*g.b));
+            BOOST_TEST(framed.total_bytes() == unframed.total_bytes() + framed.row_frame_bytes);
+
+            // Shards add up.
+            const size_t one = framed.row_frame_bytes;
+            framed += g.graph.storage_memory_usage();
+            BOOST_TEST(framed.row_frame_bytes == 2 * one);
+
+            // An identity frame lists no survivors.
+            g.set_b(frame_of(5, 7, {5, 6}));
+            BOOST_TEST(g.graph.storage_memory_usage().row_frame_bytes == bytes(*g.a) + sizeof(RowFrame));
+        }
+    }
+}
 
 BOOST_AUTO_TEST_CASE(frame_sweep_finds_the_edges_in_both_storage_orders) {
     for (const bool schrodinger : {false, true}) {
@@ -450,6 +476,9 @@ BOOST_AUTO_TEST_CASE(frame_sweep_carries_rows_past_the_views_last_frame) {
                 const auto twice = [&](VecD &x, size_t) {
                     std::for_each(x.begin(), x.begin() + g.a->end, [](double &v) { v *= 2.0; });
                 };
+                // An input ending short of the frame's last kept row comes back at its own length.
+                BOOST_TEST(frames::sweep({1, 2, 3, 4}, view, down, twice) == (VecD{4, 8, 12, 16}),
+                           boost::test_tools::per_element());
                 BOOST_TEST(frames::sweep({1, 2, 3, 4, 5}, view, down, twice) == (VecD{4, 8, 12, 16, 20}),
                            boost::test_tools::per_element());
                 BOOST_TEST(frames::sweep({1, 2, 3, 4, 5, 6, 7}, view, down, twice) == (VecD{4, 8, 12, 16, 20, 6, 7}),
@@ -459,13 +488,90 @@ BOOST_AUTO_TEST_CASE(frame_sweep_carries_rows_past_the_views_last_frame) {
     }
 }
 
-BOOST_AUTO_TEST_CASE(saves_only_the_frames_a_forward_sweep_drops_rows_of) {
+// Whichever way the sweep runs, a frame's kept rows are still at hand for the reverse pass, so only its retired rows
+// are saved.
+BOOST_AUTO_TEST_CASE(a_forward_sweep_saves_only_retired_rows) {
     const RowFrame compacted = frame_of(2, 7, {3, 5, 6});
     const RowFrame identity = frame_of(2, 5, {2, 3, 4});
-    BOOST_TEST(frames::saves(compacted, true));
-    BOOST_TEST(!frames::saves(identity, true));
-    BOOST_TEST(frames::saves(compacted, false));
-    BOOST_TEST(frames::saves(identity, false));
+    const VecD in{0, 1, 2, 3, 4, 5, 6};
+    for (const bool with_build_time : {false, true}) {
+        BOOST_TEST_CONTEXT("with build time " << with_build_time) {
+            VecD x = in;
+            VecD out(5, 0.0);
+            frames::FrameCheckpoints saved;
+            frames::cross_edge(x, {.leave = &identity}, with_build_time, in, out, &saved);
+            BOOST_TEST(saved.marks.empty());
+            frames::cross_edge(x, {.leave = &compacted}, with_build_time, in, out, &saved);
+            BOOST_TEST(saved.values == (VecD{2, 4}), boost::test_tools::per_element());
+        }
+    }
+}
+
+/*
+ * A layer's record holds the rows the layer below rotated where the operator has them after the edge between the two.
+ * The rows the reverse pass takes back at that edge are left out: with build time the retired ones, against it every
+ * row of the frame left.
+ */
+BOOST_AUTO_TEST_CASE(pre_layer_records_follow_the_rows_across_an_edge) {
+    const auto rotating = [](const VecZ &rows) {
+        std::vector<CrossRankPartnerData> partners(2);
+        auto &partner = partners[1];
+        partner.sin_send_indices.assign(rows.begin(), rows.end());
+        for (const size_t row : rows) {
+            partner.sin_recv_entries.push_back({row, 1});
+        }
+        partner.in_count = rows.size();
+        return build_layer_storage_unified(partners, /*my_rank=*/0);
+    };
+    const VecD op{100, 101, 102, 103, 104, 105, 106, 107, 108};
+    for (const bool schrodinger : {false, true}) {
+        BOOST_TEST_CONTEXT("schrodinger " << schrodinger) {
+            TwoFrames g(schrodinger);
+            // Layer 0 and 1 share the frame left at edge 2: A, keeping {3, 5, 6} of [2, 7), or B's [5, 9).
+            g.graph.get_layer(0).set_core(rotating({1, 6}));
+            g.graph.get_layer(1).set_core(rotating(schrodinger ? VecZ{0, 3, 6} : VecZ{0, 3, 4, 6}));
+            const MPGraphView view = g.graph.replay_view();
+            const frames::FrameSweep sweep(view, false);
+            const std::vector<uint8_t> wanted{0,
+                                              replay::kRecordRotationsBelow,
+                                              replay::kRecordRotationsBelow | replay::kRecordCosineSet,
+                                              0};
+            const LayerCosIndices cos_inds = [](size_t layer, std::vector<TermIndex> &out) {
+                BOOST_TEST(layer == 2u);
+                out.push_back(8);
+            };
+
+            replay::CosRecords records;
+            replay::reset_records(records, view.layers());
+            for (size_t i = 0; i < view.layers(); ++i) {
+                replay::record_pre_layer(records,
+                                         wanted,
+                                         view,
+                                         cos_inds,
+                                         i,
+                                         op,
+                                         sweep.edge(i),
+                                         sweep.with_build_time());
+            }
+            replay::close_records(records, view.layers());
+
+            // Layer 1 follows no edge. Layer 2 with build time: 3 and 6 went down to 2 and 4, and 4 is retired. Against
+            // it: 3 went up to A's row 5, and 6 is one of B's.
+            const std::vector<TermIndex> rows =
+                schrodinger ? std::vector<TermIndex>{1, 6, 0, 5, 8} : std::vector<TermIndex>{1, 6, 0, 2, 4, 8};
+            BOOST_TEST(records.indices == rows, boost::test_tools::per_element());
+            BOOST_TEST_REQUIRE(records.values.size() == rows.size());
+            for (size_t k = 0; k < rows.size(); ++k) {
+                BOOST_TEST(records.values[k] == op[rows[k]]);
+            }
+            BOOST_TEST(replay::layer_record_in(records, 0).count == 0u);
+            BOOST_TEST(replay::layer_record_in(records, 1).count == 2u);
+            const auto across = replay::layer_record_in(records, 2);
+            BOOST_TEST(across.count == rows.size() - 2);
+            BOOST_TEST(across.indices == records.indices.data() + 2);
+            BOOST_TEST(replay::layer_record_in(records, 3).count == 0u);
+        }
+    }
 }
 
 /*
@@ -473,13 +579,23 @@ BOOST_AUTO_TEST_CASE(saves_only_the_frames_a_forward_sweep_drops_rows_of) {
  * that undoes each layer on the operator and applies it to the state. Before undoing a layer the operator must hold
  * what the forward sweep left there, retired rows included, and the state what a plain sweep the other way has there.
  * Each layer rotates the rows of its frame's numbering by one, so values cross the frame floor and the retired rows end
- * up nonzero, and scales them by its own power of two, so undoing it is exact.
+ * up nonzero, and scales them by its own power of two, so undoing it is exact. The operator may also end short of the
+ * last kept row, and the state input be sparse.
  */
 BOOST_AUTO_TEST_CASE(reverse_pass_recovers_the_forward_sweep) {
-    const VecD op_in{1, 2, 3, 4, 5, 6, 7};
-    const VecD state_in{11, 12, 13, 14, 15, 16, 17};
+    const VecD full_op{1, 2, 3, 4, 5, 6, 7};
+    const VecD state_values{11, 0, 13, 0, 15, 16, 0};
+    const std::vector<TermIndex> state_rows{0, 2, 4, 5};
+    const VecD state_nonzero{11, 13, 15, 16};
     for (const bool compact_b : {true, false}) {
-        for (const bool schrodinger : {false, true}) {
+        for (const auto &[schrodinger, short_op, sparse] : std::vector<std::array<bool, 3>>{{false, false, false},
+                                                                                            {false, true, true},
+                                                                                            {true, false, false},
+                                                                                            {true, false, true},
+                                                                                            {true, true, false}}) {
+            const VecD op_in(full_op.begin(), full_op.end() - (short_op ? 1 : 0));
+            const EvalState state_in = sparse ? EvalState::sparse(state_values.size(), state_rows, state_nonzero)
+                                              : EvalState::dense(state_values);
             TwoFrames g(schrodinger);
             if (!compact_b) {
                 g.set_b(frame_of(5, 7, {5, 6}));
@@ -487,7 +603,8 @@ BOOST_AUTO_TEST_CASE(reverse_pass_recovers_the_forward_sweep) {
             const MPGraphView view = g.graph.replay_view();
             const size_t layers = view.layers();
             for (const bool down : {false, true}) {
-                BOOST_TEST_CONTEXT("compact B " << compact_b << ", schrodinger " << schrodinger << ", down " << down) {
+                BOOST_TEST_CONTEXT("compact B " << compact_b << ", schrodinger " << schrodinger << ", short op "
+                                                << short_op << ", sparse " << sparse << ", down " << down) {
                     const auto layer_at = [&](size_t p) -> const Layer & {
                         return view.get_layer(down ? layers - 1 - p : p);
                     };
@@ -503,33 +620,29 @@ BOOST_AUTO_TEST_CASE(reverse_pass_recovers_the_forward_sweep) {
                         });
                     };
 
-                    const frames::FrameSweep sweep(view, down);
-                    const bool with_time = sweep.with_build_time();
-                    frames::FrameCheckpoints saved;
+                    frames::SweepState sweep;
                     VecD op = op_in;
-                    op.resize(sweep.width(op.size()), 0.0);
-                    VecD out(op_in.size(), 0.0);
+                    sweep.begin(frames::FrameSweep(view, down), op, op_in, true);
                     std::vector<VecD> op_after(layers);
                     for (size_t p = 0; p < layers; ++p) {
-                        frames::cross_edge(op, sweep.edge(p), with_time, op_in, out, &saved);
+                        static_cast<void>(sweep.cross(op, p));
                         act(op, p, false);
                         op_after[p] = held(op, p);
                     }
-                    frames::cross_edge(op, sweep.edge(layers), with_time, op_in, out, &saved);
+                    static_cast<void>(sweep.cross(op, layers));
 
                     std::vector<VecD> state_before(layers);
-                    static_cast<void>(frames::sweep(state_in, view, !down, [&](VecD &x, size_t j) {
+                    static_cast<void>(frames::sweep(state_values, view, !down, [&](VecD &x, size_t j) {
                         const size_t p = layers - 1 - j;
                         state_before[p] = held(x, p);
                         act(x, p, false);
                     }));
 
-                    VecD state = state_in;
-                    state.resize(sweep.width(state.size()), 0.0);
+                    VecD state;
+                    state_in.scatter_into(state);
+                    sweep.begin_reverse(state, state_in);
                     for (size_t p = layers; p-- > 0;) {
-                        const frames::Edge forward = sweep.edge(p + 1);
-                        const frames::Edge backward{.leave = forward.enter, .enter = forward.leave};
-                        frames::cross_reverse_edge(op, state, backward, with_time, state_in, saved);
+                        sweep.cross_reverse(op, state, layers - 1 - p);
                         BOOST_TEST_CONTEXT("undoing step " << p) {
                             BOOST_TEST(held(op, p) == op_after[p], boost::test_tools::per_element());
                             BOOST_TEST(held(state, p) == state_before[p], boost::test_tools::per_element());
@@ -537,7 +650,6 @@ BOOST_AUTO_TEST_CASE(reverse_pass_recovers_the_forward_sweep) {
                         act(op, p, true);
                         act(state, p, false);
                     }
-                    BOOST_TEST(saved.marks.empty());
                 }
             }
         }

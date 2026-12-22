@@ -62,6 +62,10 @@ public:
     /// an exact zero.
     auto scatter_into(VecD &out) const -> void;
 
+    /// Overwrite `out[k]` with row `first + k`; rows this state does not name, or past length(), read as an
+    /// exact zero.
+    auto read_rows(size_t first, std::span<double> out) const -> void;
+
     /// The rows whose magnitude exceeds `threshold`, ascending; the paring keep-set. Agrees with
     /// indices_above() over the equivalent dense vector, for every threshold.
     auto indices_above(double threshold) const -> VecZ;
