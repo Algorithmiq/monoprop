@@ -439,20 +439,20 @@ public:
             std::copy_n(&rows_[from * stride_], stride_, &rows_[to * stride_]);
         }
         if (!overflow_.empty()) {
-            // Re-key the tail's spilled rows: a survivor's to its new row, a removed row's away.
-            std::vector<std::pair<size_t, value_type>> tail;
-            std::erase_if(overflow_, [floor, &tail](const auto &entry) {
-                if (entry.first < floor) {
-                    return false;
-                }
-                tail.emplace_back(entry);
-                return true;
+            // Removed rows go first, uncopied: this runs at the block's memory peak.
+            std::erase_if(overflow_, [floor, survivors](const auto &entry) {
+                return entry.first >= floor
+                       && !std::ranges::binary_search(survivors, static_cast<TermIndex>(entry.first));
             });
-            for (auto &[from, spilled] : tail) {
-                const auto it =
-                    std::ranges::lower_bound(survivors, from, {}, [](TermIndex r) { return static_cast<size_t>(r); });
-                if (it != survivors.end() && static_cast<size_t>(*it) == from) {
-                    overflow_.emplace(floor + static_cast<size_t>(it - survivors.begin()), std::move(spilled));
+            // Then each survivor's node is re-keyed, ascending: row floor + k was removed or has already moved, so the
+            // key is free.
+            for (size_t k = 0; k < survivors.size(); ++k) {
+                const size_t to = floor + k;
+                if (size_t{survivors[k]} != to && rows_[to * stride_] == kOverflowMarker) {
+                    auto node = overflow_.extract(size_t{survivors[k]});
+                    assert(!node.empty());
+                    node.key() = to;
+                    overflow_.insert(std::move(node));
                 }
             }
         }
