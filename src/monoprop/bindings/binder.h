@@ -75,7 +75,6 @@ auto operator_breakdown_dict(const monoprop::detail::MPOperatorMemoryBreakdown<N
                                                       {"initial_state_bytes", b.initial_state_bytes},
                                                       {"inverted_index_bytes", b.inverted_index_bytes},
                                                       {"matched_scratch_bytes", b.matched_scratch_bytes},
-                                                      {"retired_mask_bytes", b.retired_mask_bytes},
                                                       {"sin_count_bytes", b.sin_count_bytes},
                                                       {"total_bytes", b.total_bytes()},
                                                       // Diagnostics, outside total_bytes().

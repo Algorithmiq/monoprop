@@ -16,15 +16,22 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <complex>
+#include <iterator>
+#include <numbers>
 #include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <vector>
 
 #include "ShardedTestSupport.h"
+#include "monoprop/Evolution.h"
+#include "monoprop/MPFunctions.h"
 #include "monoprop/MonomialPropagator.h"
+#include "monoprop/detail/evolution/CosineRecompute.h"
 #include "monoprop/detail/mpi/MPICompat.h"
 
 using namespace monoprop;
@@ -318,6 +325,259 @@ BOOST_AUTO_TEST_CASE(blockwise_truncation_is_shard_count_invariant) {
                     BOOST_TEST(g1[i] == g3[i], boost::test_tools::tolerance(1e-12));
                 }
             }
+        }
+    }
+}
+
+namespace {
+
+// The gates twice, one block per pass: a single block over them retires rows (one_block_over_everything_is_exact).
+auto two_pass_circuit() -> std::tuple<std::vector<VecZ>, VecZ, VecD, VecZ, VecD> {
+    std::vector<VecZ> monos = kBlockMonos;
+    monos.insert(monos.end(), kBlockMonos.begin(), kBlockMonos.end());
+    VecZ mapping = kBlockMapping;
+    VecD coeffs = kBlockCoeffs;
+    VecZ blocks(kBlockMonos.size(), 0);
+    VecD params = kBlockParams;
+    for (size_t i = 0; i < kBlockMonos.size(); ++i) {
+        mapping.push_back(kBlockMapping[i] + kBlockParams.size());
+        coeffs.push_back(kBlockCoeffs[i]);
+        blocks.push_back(1);
+    }
+    for (const double p : kBlockParams) {
+        params.push_back(0.5 * p);
+    }
+    return {monos, mapping, coeffs, blocks, params};
+}
+
+} // namespace
+
+/*
+ * A block end removes the rows it retires and moves the block's other rows down over them, so the store holds live rows
+ * only. Each block's layers keep the numbering they were built in (their RowFrame), the frames tile the rows after the
+ * observable's, and a compacted frame's layers carry the cosine part over their own rows, which no later block reads.
+ */
+BOOST_AUTO_TEST_CASE(blockwise_truncation_compacts_retired_rows) {
+    const auto [monos, mapping, coeffs, blocks, params] = two_pass_circuit();
+    for (const auto schrodinger_cutoff : kPictures) {
+        BOOST_TEST_CONTEXT("schrodinger_cutoff " << schrodinger_cutoff.value_or(0)) {
+            auto sim = make_block_sim(2, 1, schrodinger_cutoff);
+            const size_t rows_before = sim.mp_op().size();
+            sim.build_graph(monos, mapping, coeffs, std::nullopt, std::nullopt, std::nullopt, blocks);
+            const auto &op = sim.mp_op();
+            const auto &graph = sim.graph();
+            BOOST_TEST_REQUIRE(op.retired_count() > 0u);
+            BOOST_TEST(op.compacted());
+            BOOST_TEST(sim.operator_memory_usage().retired_rows == op.retired_count());
+
+            std::vector<const RowFrame *> frames;
+            const size_t layers = graph.layers();
+            for (size_t k = 0; k < layers; ++k) {
+                const auto &layer = graph.get_layer(graph.newest_first() ? layers - 1 - k : k);
+                const RowFrame *frame = layer.frame();
+                BOOST_TEST_REQUIRE(frame != nullptr);
+                if (frames.empty() || frames.back() != frame) {
+                    frames.push_back(frame);
+                }
+                // Each layer reads rows of its own numbering: below its frame's end.
+                const auto lt = layer.traversal();
+                BOOST_TEST(lt.scaled_count() <= frame->end);
+                std::vector<TermIndex> cos;
+                detail::cos_indices_mask(detail::full_cos_mask<kBlockModes>(op.inverted_index(), lt, Basis::Majorana),
+                                         cos);
+                BOOST_TEST(std::ranges::all_of(cos, [&](size_t r) { return r < frame->end; }));
+                BOOST_TEST((layer.own_cos() != nullptr) == frame->compacted);
+                if (const CosMask *own = layer.own_cos()) {
+                    std::vector<TermIndex> own_rows;
+                    detail::cos_indices_mask(*own, own_rows);
+                    BOOST_TEST(std::ranges::all_of(own_rows, [&](size_t r) {
+                        return r >= frame->floor && r < lt.scaled_count();
+                    }));
+                }
+            }
+            BOOST_TEST_REQUIRE(frames.size() == 2u);
+            BOOST_TEST(frames.front()->compacted);
+            BOOST_TEST(frames.front()->floor == rows_before);
+            BOOST_TEST(frames.back()->floor == frames.front()->kept_end());
+            BOOST_TEST(frames.back()->kept_end() == op.size());
+            size_t retired = 0;
+            for (const RowFrame *frame : frames) {
+                const bool ascending = std::ranges::adjacent_find(frame->survivors, std::ranges::greater_equal{})
+                                       == frame->survivors.end();
+                BOOST_TEST(ascending);
+                for (const TermIndex r : frame->survivors) {
+                    BOOST_TEST(r >= frame->floor);
+                    BOOST_TEST(r < frame->end);
+                }
+                retired += frame->end - frame->kept_end();
+            }
+            BOOST_TEST(retired == op.retired_count());
+            BOOST_TEST(sim.graph_memory_usage().row_frame_bytes > 0u);
+        }
+    }
+}
+
+// Replay across compacted frames, forward and back: the gradient matches central differences of the expectation value.
+BOOST_AUTO_TEST_CASE(blockwise_gradient_matches_finite_differences) {
+    const auto [monos, mapping, coeffs, blocks, params] = two_pass_circuit();
+    for (const auto schrodinger_cutoff : kPictures) {
+        for (const size_t shards : {size_t{1}, size_t{3}}) {
+            BOOST_TEST_CONTEXT("schrodinger_cutoff " << schrodinger_cutoff.value_or(0) << ", shards " << shards) {
+                auto sim = make_block_sim(2, shards, schrodinger_cutoff);
+                sim.build_graph(monos, mapping, coeffs, std::nullopt, std::nullopt, std::nullopt, blocks);
+                const auto [energy, grad] = sim.expectation_value_and_gradient(params);
+                BOOST_TEST(energy == sim.expectation_value(params), boost::test_tools::tolerance(1e-13));
+                BOOST_TEST_REQUIRE(grad.size() == params.size());
+                constexpr double step = 1e-6;
+                for (size_t i = 0; i < params.size(); ++i) {
+                    VecD up = params;
+                    VecD down = params;
+                    up[i] += step;
+                    down[i] -= step;
+                    const double fd = (sim.expectation_value(up) - sim.expectation_value(down)) / (2 * step);
+                    BOOST_TEST(std::abs(grad[i] - fd) < 1e-6);
+                }
+            }
+        }
+    }
+}
+
+/*
+ * The same where the cosines nearly vanish: the reverse pass then cannot undo a layer from its output and needs the
+ * recorded pre-layer values (record_pre_layer()). The energy uses no records, so its differences check them
+ * independently. Which rows a record names across an edge is pre_layer_records_follow_the_rows_across_an_edge's part.
+ */
+BOOST_AUTO_TEST_CASE(blockwise_gradient_survives_vanishing_cosines) {
+    const auto [monos, mapping, coeffs, blocks, angles] = two_pass_circuit();
+    VecD signs;
+    std::ranges::transform(coeffs, std::back_inserter(signs), [](double c) { return std::copysign(1.0, c); });
+    for (const double cosine : {1e-3, 1e-7, 1e-10, 1e-13}) {
+        // |cos(2 * param)| is about `cosine` or 0.3, in turn.
+        VecD params(angles.size());
+        for (size_t i = 0; i < params.size(); ++i) {
+            params[i] = (std::numbers::pi / 4) - (0.5 * (i % 3 == 1 ? 0.3 : cosine));
+        }
+        for (const auto schrodinger_cutoff : kPictures) {
+            for (const size_t shards : {size_t{1}, size_t{3}}) {
+                BOOST_TEST_CONTEXT("cosine " << cosine << ", schrodinger_cutoff " << schrodinger_cutoff.value_or(0)
+                                             << ", shards " << shards) {
+                    auto sim = make_block_sim(2, shards, schrodinger_cutoff);
+                    sim.build_graph(monos, mapping, signs, std::nullopt, std::nullopt, std::nullopt, blocks);
+                    BOOST_TEST_REQUIRE(sim.operator_memory_usage().retired_rows > 0u);
+                    const VecD grad = sim.expectation_value_and_gradient(params).second;
+                    BOOST_TEST_REQUIRE(grad.size() == params.size());
+                    constexpr double step = 1e-4;
+                    for (size_t i = 0; i < params.size(); ++i) {
+                        VecD up = params;
+                        VecD down = params;
+                        up[i] += step;
+                        down[i] -= step;
+                        const double fd = (sim.expectation_value(up) - sim.expectation_value(down)) / (2 * step);
+                        BOOST_TEST(std::abs(grad[i] - fd) < 1e-6);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A window that stops at the first block end evolves the rows that block kept exactly as a graph of that block alone,
+// and hands back the later block's rows unchanged.
+BOOST_AUTO_TEST_CASE(partial_replay_crosses_compacted_frames) {
+    const std::vector<VecZ> early{{0, 3}, {0, 1, 2, 5}};
+    const auto build = [](MonomialPropagator<kBlockModes> &sim, const std::vector<VecZ> &monos, const VecZ &blocks) {
+        VecZ mapping(monos.size());
+        std::iota(mapping.begin(), mapping.end(), size_t{0});
+        sim.build_graph(monos, mapping, VecD(monos.size(), 1.0), std::nullopt, std::nullopt, std::nullopt, blocks);
+    };
+    const auto replay = [](MonomialPropagator<kBlockModes> &sim, size_t layers, VecD in) {
+        const MPGraphView window = sim.graph().slice_view(layers);
+        VecD angles(layers);
+        std::ranges::generate(angles, [angle = 0.0]() mutable { return angle += 0.1; });
+        const auto cos = detail::make_cos_callbacks<kBlockModes>(sim.mp_op().inverted_index(), window, Basis::Majorana);
+        return evolve_operator(std::move(in), window, angles, MPI_COMM_SELF, cos.scale);
+    };
+    for (const auto schrodinger_cutoff : kPictures) {
+        BOOST_TEST_CONTEXT("schrodinger_cutoff " << schrodinger_cutoff.value_or(0)) {
+            auto both = make_block_sim(2, 1, schrodinger_cutoff);
+            // Heisenberg processes the circuit's last block first, Schrödinger its first.
+            const bool schrodinger = schrodinger_cutoff.has_value();
+            std::vector<VecZ> monos = schrodinger ? early : kBlockMonos;
+            VecZ blocks(monos.size(), 0);
+            const auto &second = schrodinger ? kBlockMonos : early;
+            monos.insert(monos.end(), second.begin(), second.end());
+            blocks.resize(monos.size(), 1);
+            build(both, monos, blocks);
+            auto first = make_block_sim(2, 1, schrodinger_cutoff);
+            build(first, early, VecZ(early.size(), 0));
+            const size_t shared = first.mp_op().size();
+            BOOST_TEST_REQUIRE(both.mp_op().size() > shared);
+            BOOST_TEST_REQUIRE(first.mp_op().retired_count() > 0u);
+
+            VecD in(both.mp_op().size());
+            std::iota(in.begin(), in.end(), 1.0);
+            const auto split = in.begin() + static_cast<std::ptrdiff_t>(shared);
+            VecD expected = replay(first, early.size(), VecD(in.begin(), split));
+            expected.insert(expected.end(), split, in.end());
+            BOOST_TEST(replay(both, early.size(), in) == expected, boost::test_tools::per_element());
+        }
+    }
+}
+
+// ev() is linear in the operator, so its operator gradient, swept back across compacted frames, dotted with the
+// operator gives ev() back.
+BOOST_AUTO_TEST_CASE(operator_gradient_crosses_compacted_frames) {
+    const auto [monos, mapping, coeffs, blocks, params] = two_pass_circuit();
+    for (const auto schrodinger_cutoff : kPictures) {
+        BOOST_TEST_CONTEXT("schrodinger_cutoff " << schrodinger_cutoff.value_or(0)) {
+            auto sim = make_block_sim(2, 1, schrodinger_cutoff);
+            sim.build_graph(monos, mapping, coeffs, std::nullopt, std::nullopt, std::nullopt, blocks);
+            auto &op = sim.mp_op();
+            BOOST_TEST_REQUIRE(op.compacted());
+            const bool schrodinger = schrodinger_cutoff.has_value();
+            // Schrödinger evolves the state, so there the two swap places.
+            const VecD evolved = schrodinger ? VecD(op.dense_state()) : VecD(op.get_operator());
+            const VecD partner = schrodinger ? VecD(op.get_operator()) : VecD(op.dense_state());
+            const auto state = EvalState::dense(partner);
+            const auto view = sim.graph().replay_view();
+            const size_t layers = view.layers();
+            VecZ one_each(layers);
+            std::iota(one_each.begin(), one_each.end(), size_t{0});
+            VecD angles(layers);
+            std::ranges::generate(angles, [angle = 0.0]() mutable { return angle += 0.1; });
+            const VecD unit(layers, 1.0);
+            const auto cos = detail::make_cos_callbacks<kBlockModes>(op.inverted_index(), view, Basis::Majorana);
+            const EvalRequest request{.e_core = 0.0,
+                                      .state = state,
+                                      .op = evolved,
+                                      .parameter_mapping = one_each,
+                                      .gen_coeffs = unit,
+                                      .graph = view,
+                                      .params = angles};
+            const VecD gradient = ev_op_gradient(request, MPI_COMM_SELF, cos);
+            BOOST_TEST_REQUIRE(gradient.size() == evolved.size());
+            BOOST_TEST(inner_product(gradient, evolved) == ev(request, MPI_COMM_SELF, cos),
+                       boost::test_tools::tolerance(1e-12));
+        }
+    }
+}
+
+// A seeded Schrödinger build scores new paired rows as it goes. A block end that removes scored rows moves the mark
+// scoring resumes from, or the paired rows the next gates create are never scored. Without coefficient tolerances the
+// seed decides nothing, so an unseeded build, which scores once at its end, is the reference.
+BOOST_AUTO_TEST_CASE(seeded_build_scores_paired_rows_after_a_compaction) {
+    const std::vector<VecZ> monos{{0, 1, 2, 4}, {0, 4}, {1, 2, 3, 5}};
+    const VecD params{0.3, 0.5, 0.7};
+    for (const size_t shards : {size_t{1}, size_t{3}}) {
+        BOOST_TEST_CONTEXT("shards " << shards) {
+            const auto energy = [&](const std::optional<VecD> &seed) {
+                // The initial basis stops at one pair, so the last gate creates paired rows.
+                auto sim = make_block_sim(2, shards, 2);
+                sim.build_graph(monos, {0, 1, 2}, {1.0, 1.0, 1.0}, std::nullopt, seed, std::nullopt, VecZ{0, 0, 1});
+                BOOST_TEST(sim.operator_memory_usage().retired_rows > 0u);
+                return sim.expectation_value(params);
+            };
+            BOOST_TEST(energy(params) == energy(std::nullopt), boost::test_tools::tolerance(1e-12));
         }
     }
 }
