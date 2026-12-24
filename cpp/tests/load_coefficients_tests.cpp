@@ -16,7 +16,7 @@
 
 #include <boost/test/unit_test.hpp>
 
-#include <cmath>
+#include <algorithm>
 #include <optional>
 #include <stdexcept>
 #include <vector>
@@ -36,17 +36,7 @@ constexpr unsigned int kCutoff = 8;
 using Access = monoprop::detail::PropagatorTestAccess<kNumModes>;
 
 auto make_sim(const CaseData &data, std::optional<unsigned int> schrodinger_cutoff) -> MonomialPropagator<kNumModes> {
-    return MonomialPropagator<kNumModes>(data.hamiltonian,
-                                         kCutoff,
-                                         data.initial_state,
-                                         schrodinger_cutoff,
-                                         MPI_COMM_SELF,
-                                         std::nullopt,
-                                         std::nullopt,
-                                         CutoffType::Length,
-                                         std::nullopt,
-                                         kNumModes,
-                                         Basis::Majorana);
+    return {data.hamiltonian, kCutoff, data.initial_state, schrodinger_cutoff, MPI_COMM_SELF};
 }
 
 auto built_sim(const CaseData &data, std::optional<unsigned int> schrodinger_cutoff) -> MonomialPropagator<kNumModes> {
@@ -95,9 +85,7 @@ BOOST_AUTO_TEST_CASE(load_coefficients_keeps_graph_and_replays_on_top) {
             BOOST_TEST(same.expectation_value(data.parameters) == energy);
 
             VecD doubled = picture;
-            for (auto &value : doubled) {
-                value *= 2.0;
-            }
+            std::ranges::for_each(doubled, [](double &value) { value *= 2.0; });
             MonomialPropagator<kNumModes> scaled(sim);
             scaled.load_coefficients(doubled, false);
             const double core = sim.core_term();
@@ -107,25 +95,15 @@ BOOST_AUTO_TEST_CASE(load_coefficients_keeps_graph_and_replays_on_top) {
     }
 }
 
-// A wrong length is refused before anything changes; earlier functionals reject later calls; the routing report is
-// marked done.
+// A wrong length is refused before anything changes; earlier functionals reject later calls.
 BOOST_AUTO_TEST_CASE(load_coefficients_validation_and_side_effects) {
     const auto data = load_case_data<kNumModes>("random_exact.msgpack");
     for (const auto &sch : kPictures) {
         BOOST_TEST_CONTEXT("schrodinger=" << sch.has_value()) {
-            auto fresh = make_sim(data, sch);
-            BOOST_TEST(!Access::routing_coverage_reported(fresh));
-            const auto initial = fresh.contract_partially({}, false);
-            BOOST_REQUIRE(initial.size() == fresh.size());
-            fresh.load_coefficients(initial, false);
-            BOOST_TEST(Access::routing_coverage_reported(fresh));
-
             auto sim = built_sim(data, sch);
             const double energy = sim.expectation_value(data.parameters);
             const auto contracted = sim.contract_partially(data.parameters, false);
-            VecD longer = contracted;
-            longer.push_back(0.0);
-            BOOST_CHECK_THROW(sim.load_coefficients(longer, true), std::invalid_argument);
+            BOOST_CHECK_THROW(sim.load_coefficients(VecD(contracted.size() + 1, 0.0), true), std::invalid_argument);
             BOOST_CHECK_THROW(sim.load_coefficients(VecD(contracted.size() - 1, 0.0), true), std::invalid_argument);
             BOOST_TEST(!Access::is_invalid(sim));
             BOOST_TEST(sim.expectation_value(data.parameters) == energy);

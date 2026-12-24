@@ -143,7 +143,8 @@ coeffs = sim.contract_partially(parameters, inplace=False)
 [load_coefficients][monoprop.monomial_propagator.MonomialPropagator.load_coefficients] is the
 counterpart: it writes a vector in that layout back as the evolved coefficients. Load into a copy to
 evaluate further gates from other coefficients without touching the original; `forget_graph=True`
-drops the copy's graph, as an in-place contraction would:
+drops the copy's graph, as an in-place contraction would. Every rank calls it, with the same
+`forget_graph`, each passing its own blocks:
 
 ```python notest
 scratch = copy.deepcopy(sim)
@@ -242,7 +243,8 @@ Edge cases:
 - In the Schrödinger picture, any term returns $\langle P \rangle$ under the truncated evolved
   state, whether or not it is in $O$.
 - In the Heisenberg picture, the call raises once
-  [propagate][monoprop.monomial_propagator.MonomialPropagator.propagate] or an in-place
-  [contract_partially][monoprop.monomial_propagator.MonomialPropagator.contract_partially] has
-  absorbed gates into the operator, because the values would miss those gates. Query before
-  contracting.
+  [propagate][monoprop.monomial_propagator.MonomialPropagator.propagate], an in-place
+  [contract_partially][monoprop.monomial_propagator.MonomialPropagator.contract_partially] or
+  [load_coefficients][monoprop.monomial_propagator.MonomialPropagator.load_coefficients] has
+  replaced the operator's coefficients, because the values would miss the absorbed gates. Query
+  before contracting or loading.

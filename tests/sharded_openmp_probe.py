@@ -193,9 +193,8 @@ def _scenario_full(spec: dict[str, Any]) -> dict[str, Any]:
 
     # Load the contracted coefficients into a copy and drop its graph: it answers the replayed energy.
     loaded = copy.deepcopy(graph)
-    loaded.load_coefficients(
-        graph.contract_partially(params, inplace=False), forget_graph=True
-    )
+    contracted = graph.contract_partially(params, inplace=False)
+    loaded.load_coefficients(contracted, forget_graph=True)
     out["loaded"] = {
         "energy": _hex(loaded.expectation_value([])),
         "layers": loaded.graph_layers,

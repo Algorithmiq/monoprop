@@ -25,6 +25,7 @@
 #include <vector>
 
 #include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
 #include <nanobind/stl/complex.h>
 #include <nanobind/stl/function.h>
 #include <nanobind/stl/map.h>
@@ -150,20 +151,23 @@ auto bind_monomial_propagator(nb::module_ &mod) -> void {
             "count_sins"_a = true,
             "Build the propagation graph, recording per-layer gate information");
 
-    // Deep copy: the operator store is cloned, the immutable graph layer cores are shared. Returned by pointer with
-    // ownership, so the store is copied once: a returned value would be copied again into the Python object (the
-    // class has no move constructor).
+    // Deep copy: the operator store is cloned once, the immutable graph layer cores are shared. Returned by owning
+    // pointer: a returned value would be copied again into the Python object (the class has no move constructor).
     cls.def(
         "__deepcopy__",
         [](const MonomialPropagator<NumModes> &self, nb::handle) { return new MonomialPropagator<NumModes>(self); },
         "memo"_a = nb::none(),
         nb::rv_policy::take_ownership);
 
-    cls.def("load_coefficients",
-            &MonomialPropagator<NumModes>::load_coefficients,
-            "coeffs"_a,
-            "forget_graph"_a = false,
-            "Replace the evolved coefficients (contract_partially's layout), optionally dropping the graph");
+    // A contiguous float64 array is read in place, without a per-element conversion.
+    cls.def(
+        "load_coefficients",
+        [](MonomialPropagator<NumModes> &self,
+           const nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu> &coeffs,
+           bool forget_graph) { self.load_coefficients({coeffs.data(), coeffs.shape(0)}, forget_graph); },
+        "coeffs"_a,
+        "forget_graph"_a = false,
+        "Replace the evolved coefficients (contract_partially's layout), optionally dropping the graph");
 
     cls.def("propagate",
             &MonomialPropagator<NumModes>::propagate,
