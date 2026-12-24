@@ -631,7 +631,10 @@ class MonomialPropagator(ABC, Generic[T_op]):
         ``coeffs`` has the layout it returns (this rank's store blocks in store order) and one entry per stored
         term ([size][monoprop.monomial_propagator.MonomialPropagator.size]). They replace the operator's
         coefficients in the Heisenberg picture and the state's in the Schrodinger picture; the core term is
-        unchanged. Every rank calls it with the same ``forget_graph``, each passing its own blocks.
+        unchanged, and the identity's expectation value stays 1 in the Schrodinger picture whatever is loaded for
+        its row. Every rank calls it with the same ``forget_graph``, each passing its own blocks. A wrong length
+        raises on that rank only, while the other ranks have loaded theirs: agree across ranks that the call
+        succeeded before the next collective one.
         Functionals created before the call reject later calls, and in the Heisenberg picture
         [term_expectation_values][monoprop.monomial_propagator.MonomialPropagator.term_expectation_values]
         raises afterwards.
@@ -643,8 +646,11 @@ class MonomialPropagator(ABC, Generic[T_op]):
                 keeps it, so it replays on top of the loaded values.
 
         Raises:
+            TypeError: ``coeffs`` is complex; the stored coefficients are real.
             ValueError: ``coeffs`` does not have one entry per stored term.
         """
+        if np.iscomplexobj(coeffs):
+            raise TypeError("load_coefficients expects real coefficients, got complex.")
         self._simulator.load_coefficients(
             np.ascontiguousarray(coeffs, dtype=np.float64), forget_graph
         )

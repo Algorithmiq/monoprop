@@ -77,3 +77,29 @@ def test_wrong_length_raises_value_error():
     with pytest.raises(ValueError, match="load_coefficients expects"):
         mp.load_coefficients(coeffs[:-1])
     assert mp.expectation_value(theta) == energy
+
+
+@pytest.mark.parametrize("threads", [1, 4])
+@pytest.mark.parametrize(
+    "schrodinger_cutoff", [None, 4], ids=["heisenberg", "schrodinger"]
+)
+def test_loaded_vector_reads_back_row_by_row(schrodinger_cutoff, threads, monkeypatch):
+    monkeypatch.setenv("monoprop_NUM_THREADS", str(threads))
+    mp, theta = _built_propagator(schrodinger_cutoff)
+    values = np.arange(1.0, mp.size() + 1.0)
+    mp.load_coefficients(values)
+    kept = mp.contract_partially(np.zeros(len(theta)), inplace=False)
+    np.testing.assert_array_equal(kept, values)
+    mp.load_coefficients(values[::-1], forget_graph=True)
+    dropped = mp.contract_partially([], inplace=False)
+    np.testing.assert_array_equal(dropped, values[::-1])
+
+
+@pytest.mark.parametrize("as_input", [np.asarray, list], ids=["array", "list"])
+def test_complex_coefficients_raise_type_error(as_input):
+    mp, theta = _built_propagator(None)
+    energy = mp.expectation_value(theta)
+    coeffs = mp.contract_partially(theta, inplace=False)
+    with pytest.raises(TypeError, match="real coefficients"):
+        mp.load_coefficients(as_input(1j * np.asarray(coeffs)))
+    assert mp.expectation_value(theta) == energy
