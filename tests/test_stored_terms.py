@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import gc
+import sys
 
 import numpy as np
 import pytest
@@ -102,7 +103,10 @@ def test_stored_terms_reproduce_evolved_operator(
     expected = dict(mp.evolved_operator(theta, atol=0.0).terms)
     if schrodinger_cutoff is None:
         expected.pop((), None)  # the core term is not a row
-    assert len(mp.stored_terms()) == threads
+    stores = mp.stored_terms()
+    assert len(stores) == threads
+    if blockwise:  # the compaction that removed the retired rows also kept several spilled rows of one store
+        assert max(len(store["spilled_rows"]) for store in stores) > 1
     assert _decoded_terms(mp, coeffs) == expected
 
 
@@ -136,9 +140,13 @@ def test_positions_share_the_store_memory():
 
 def test_positions_outlive_the_propagator():
     mp, _ = _built_propagator(14, None)
+    core = mp._simulator._core
+    references = sys.getrefcount(core)
     positions = mp.stored_terms()[0]["positions"]
+    assert positions.size > 0
+    assert sys.getrefcount(core) == references + 1  # the array owns one
     snapshot = positions.copy()
-    del mp
+    del mp, core
     gc.collect()
     np.testing.assert_array_equal(positions, snapshot)
 
@@ -179,6 +187,9 @@ def test_pauli_slot_bit_position(monkeypatch):
 def test_empty_stores_have_no_rows(monkeypatch):
     monkeypatch.setenv("monoprop_NUM_THREADS", "4")
     mp = MajoranaPropagator(MajoranaOperator({(0, 1): 1j}, 4), STATE, cutoff=4)
-    rows = [store["positions"].shape[0] for store in mp.stored_terms()]
-    assert sum(rows) == mp.size() == 1
-    assert len({store["positions"].shape[1] for store in mp.stored_terms()}) == 1
+    stores = mp.stored_terms()
+    assert sorted(store["positions"].shape[0] for store in stores) == [0, 0, 0, 1]
+    assert len({store["positions"].shape[1] for store in stores}) == 1
+    for store in stores:
+        assert store["spilled_rows"].size == store["spilled_positions"].size == 0
+        assert store["spilled_offsets"].tolist() == [0]
