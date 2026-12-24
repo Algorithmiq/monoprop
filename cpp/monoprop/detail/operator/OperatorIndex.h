@@ -24,6 +24,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <unordered_map>
@@ -232,11 +233,7 @@ public:
     [[nodiscard]] auto row_buffer() const -> std::span<const PosT> { return {rows_.data(), size_ * stride_}; }
     /*! @brief The rows stored in overflow_ (marked kOverflowMarker), ascending. */
     [[nodiscard]] auto spilled_rows() const -> std::vector<size_t> {
-        std::vector<size_t> rows;
-        rows.reserve(overflow_.size());
-        for (const auto &entry : overflow_) {
-            rows.push_back(entry.first);
-        }
+        auto rows = overflow_ | std::views::keys | std::ranges::to<std::vector>();
         std::ranges::sort(rows);
         return rows;
     }

@@ -101,17 +101,13 @@ template <size_t NumModes>
 struct StoredTermsView {
     using PosT = typename detail::OperatorIndex<NumModes>::PosT;
 
-    /// The row buffer: rows * stride entries.
-    std::span<const PosT> positions;
-    /// Entries per row.
-    size_t stride{0};
-    /// The spilled rows, ascending.
-    std::vector<size_t> spilled_rows;
-    /// spilled_rows.size() + 1 offsets into spilled_positions: row spilled_rows[k] holds the entries
-    /// [spilled_offsets[k], spilled_offsets[k + 1]).
-    std::vector<size_t> spilled_offsets;
-    /// The ascending set bit positions of every spilled row, concatenated in spilled_rows order.
-    std::vector<PosT> spilled_positions;
+    std::span<const PosT> positions;     ///< The row buffer: rows * stride entries.
+    size_t stride{0};                    ///< Entries per row.
+    std::vector<size_t> spilled_rows;    ///< The spilled rows, ascending.
+    std::vector<size_t> spilled_offsets; ///< spilled_rows.size() + 1 offsets into spilled_positions: row
+                                         ///< spilled_rows[k] holds [spilled_offsets[k], spilled_offsets[k + 1]).
+    std::vector<PosT> spilled_positions; ///< The ascending set bit positions of every spilled row, concatenated
+                                         ///< in spilled_rows order.
 };
 
 template <size_t NumModes>

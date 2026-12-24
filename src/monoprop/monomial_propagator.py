@@ -678,6 +678,9 @@ class MonomialPropagator(ABC, Generic[T_op]):
         ``stored_position_width - 1 - j`` (symplectic slot ``j`` in the Pauli basis), so ascending
         bit positions are descending indices.
 
+        The coefficients are the stored ones: in the Majorana basis, the evolved-operator coefficient
+        of a row of weight ``w`` is the stored value times ``1j ** (w * (w - 1) // 2 % 4)``.
+
         Each entry is a dict with the keys:
 
         - ``"positions"``: read-only array of shape ``(n_rows, stride)`` and dtype ``uint8``,

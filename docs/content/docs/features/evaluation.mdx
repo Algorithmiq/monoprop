@@ -204,7 +204,9 @@ combined by position in the list rather than by term.
 [stored_terms][monoprop.monomial_propagator.MonomialPropagator.stored_terms] gives read-only access
 to the terms each internal store holds, without a copy and without decoding. Its entries follow the
 store order of [contract_partially][monoprop.monomial_propagator.MonomialPropagator.contract_partially],
-so row `i` of store `s` carries the coefficient at `offset_s + i` of the vector it returns:
+so row `i` of store `s` carries the coefficient at `offset_s + i` of the vector it returns. That
+vector holds the stored coefficients: in the Majorana basis, the evolved-operator coefficient of a
+row of weight `w` is the stored value times `1j ** (w * (w - 1) // 2 % 4)`:
 
 ```python notest
 coeffs = sim.contract_partially(parameters, inplace=False)
@@ -221,7 +223,8 @@ for store in sim.stored_terms():
         # Majorana index j is bit `width - 1 - j`.
         bits = spilled[i] if i in spilled else row[1 : 1 + row[0]]
         indices = sorted(width - 1 - int(bit) for bit in bits)
-        coeff = coeffs[offset + i]
+        w = len(indices)
+        coeff = coeffs[offset + i] * 1j ** (w * (w - 1) // 2 % 4)
     offset += len(positions)
 ```
 
