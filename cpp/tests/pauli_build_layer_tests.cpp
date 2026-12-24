@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "PauliTestOracle.h"
+#include "PropagatorTestAccess.h"
 #include "monoprop/MonomialPropagator.h"
 #include "monoprop/algebra/MajoranaAlgebra.h"
 #include "monoprop/algebra/PauliAlgebra.h"
@@ -435,6 +436,20 @@ BOOST_AUTO_TEST_CASE(build_graph_jw_basis_change_matches_native_pauli) {
                 BOOST_TEST(nat.size() == jw.size());
                 BOOST_TEST(nat.expectation_value(circ.params) == jw.expectation_value(circ.params),
                            boost::test_tools::tolerance(1e-9));
+
+                // The same predicate behind a wrapper is opaque and takes the exclusive traversal: at the same T, the
+                // two traversals must store the same rows with bitwise equal coefficients.
+                auto exclusive = build_jw_sim<N>(obs, cutoff, sch, initial_state);
+                const auto fn = detail::cutoff_function_basis_change<N>(CutoffType::Support, cutoff, jw_basis<N>(N));
+                monoprop::detail::PropagatorTestAccess<N>::set_cutoff_fn(exclusive, [fn](const Monomial<N> &mono) {
+                    return fn(mono);
+                });
+                exclusive.build_graph(jw_majs, circ.param_map, jw_gcs);
+                BOOST_TEST((jw.evolved_operator_terms(circ.params, 0.0)
+                            == exclusive.evolved_operator_terms(circ.params, 0.0)));
+                BOOST_TEST(
+                    jw.contract_partially(circ.params, false) == exclusive.contract_partially(circ.params, false),
+                    boost::test_tools::per_element());
             }
         }
     }
