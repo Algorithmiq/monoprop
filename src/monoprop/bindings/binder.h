@@ -180,15 +180,11 @@ auto bind_monomial_propagator(nb::module_ &mod) -> void {
         "Replace the evolved coefficients (contract_partially's layout), optionally dropping the graph");
 
     // The row buffers are viewed in place; their owner is this Python object, so a view keeps the propagator alive.
-    // The spilled rows are gathered without the GIL.
     cls.def(
         "stored_terms",
         [](const MonomialPropagator<NumModes> &self) {
             using PosT = typename StoredTermsView<NumModes>::PosT;
-            auto views = [&self] {
-                const nb::gil_scoped_release release;
-                return self.stored_terms();
-            }();
+            auto views = self.stored_terms();
             const nb::handle owner = nb::find(self);
             nb::list entries;
             for (auto &view : views) {
