@@ -24,6 +24,7 @@
 #include <limits>
 #include <random>
 #include <span>
+#include <tuple>
 #include <type_traits>
 #include <unordered_set>
 #include <vector>
@@ -233,8 +234,9 @@ BOOST_AUTO_TEST_CASE(majorana_cutoff_evaluator_dispatch_and_popcount) {
 
 // The basis-change cutoff is typed, so scan workers may run it, and it measures the rewritten monomial: none of the
 // shortcuts that read the unrewritten monomial (popcount accept, positions form, slot bound) may apply to it.
-BOOST_AUTO_TEST_CASE(majorana_cutoff_basis_change_evaluator) {
-    constexpr size_t N = 8;
+using BasisChangeModes = std::tuple<std::integral_constant<size_t, 8>, std::integral_constant<size_t, 70>>;
+BOOST_AUTO_TEST_CASE_TEMPLATE(majorana_cutoff_basis_change_evaluator, Modes, BasisChangeModes) {
+    constexpr size_t N = Modes::value;
     const auto table = pauli_oracle::jw_basis<N>(N);
     constexpr unsigned int cutoff = 2;
     for (const auto cutoff_type : {CutoffType::Length, CutoffType::Support}) {
@@ -248,7 +250,7 @@ BOOST_AUTO_TEST_CASE(majorana_cutoff_basis_change_evaluator) {
             BOOST_TEST(!ev.max_slot_bound().has_value());
 
             std::mt19937_64 rng(0xBA5EC4A6U);
-            std::bernoulli_distribution bit(0.25);
+            std::bernoulli_distribution bit(2.0 / N);
             for (int k = 0; k < 2000; ++k) {
                 Monomial<N> mono;
                 for (size_t b = 0; b < 2 * N; ++b) {
