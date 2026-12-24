@@ -619,6 +619,44 @@ class MonomialPropagator(ABC, Generic[T_op]):
             self._n_params = max(self._simulator.parameter_mapping, default=-1) + 1
         return coeffs
 
+    def load_coefficients(
+        self,
+        coeffs: Sequence[float] | np.ndarray,
+        *,
+        forget_graph: bool = False,
+    ) -> None:
+        """Replace the evolved coefficients with ``coeffs``.
+
+        The counterpart of [contract_partially][monoprop.monomial_propagator.MonomialPropagator.contract_partially]:
+        ``coeffs`` has the layout it returns (this rank's store blocks in store order) and one entry per stored
+        term ([size][monoprop.monomial_propagator.MonomialPropagator.size]). They replace the operator's
+        coefficients in the Heisenberg picture and the state's in the Schrodinger picture; the core term is
+        unchanged, and the identity's expectation value stays 1 in the Schrodinger picture whatever is loaded for
+        its row. Every rank calls it with the same ``forget_graph``, each passing its own blocks. A wrong length
+        raises on that rank only, while the other ranks have loaded theirs: agree across ranks that the call
+        succeeded before the next collective one.
+        Functionals created before the call reject later calls, and in the Heisenberg picture
+        [term_expectation_values][monoprop.monomial_propagator.MonomialPropagator.term_expectation_values]
+        raises afterwards.
+
+        Args:
+            coeffs: One coefficient per stored term, in contract_partially's layout.
+            forget_graph: ``True`` drops the graph, as an in-place contraction does, and rewinds
+                [n_parameters][monoprop.monomial_propagator.MonomialPropagator.n_parameters] to 0. ``False``
+                keeps it, so it replays on top of the loaded values.
+
+        Raises:
+            TypeError: ``coeffs`` is complex; the stored coefficients are real.
+            ValueError: ``coeffs`` does not have one entry per stored term.
+        """
+        if np.iscomplexobj(coeffs):
+            raise TypeError("load_coefficients expects real coefficients, got complex.")
+        self._simulator.load_coefficients(
+            np.ascontiguousarray(coeffs, dtype=np.float64), forget_graph
+        )
+        if forget_graph:
+            self._n_params = 0
+
     @abstractmethod
     def evolved_operator(
         self,
@@ -762,8 +800,8 @@ class MonomialPropagator(ABC, Generic[T_op]):
             TypeError: If a term is of the wrong form for the front-end.
             ValueError: If a term is not a canonical monomial.
             RuntimeError: In the Heisenberg picture, if a term is absent from the evolved
-                operator, or once [propagate][] or an in-place [contract_partially][] has absorbed
-                gates into the operator.
+                operator, or once [propagate][], an in-place [contract_partially][] or
+                [load_coefficients][] has replaced the operator's coefficients.
         """
         slots = self._encode_terms(list(terms))
         return np.asarray(

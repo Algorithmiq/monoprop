@@ -227,6 +227,8 @@ def _check_single_run(full: dict[str, Any], picture: str) -> None:
     # Independent copies: mutating the copy leaves the source's answers unchanged.
     assert full["copy"]["energy"] == graph["energy"]
     assert full["copy"]["source_energy"] == graph["energy"]
+    assert full["loaded"]["layers"] == 0
+    assert close(_f(full["loaded"]["energy"]), _f(graph["energy"]))
     assert full["incremental"]["after_contract_layers"] == 0
     assert "initial operator" in full["stale_functional"], full["stale_functional"]
     assert full["updated"]["energy"] == full["updated"]["functional"]

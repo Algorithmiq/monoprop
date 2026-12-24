@@ -28,6 +28,7 @@
 #include <numeric>
 #include <optional>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -358,6 +359,14 @@ public:
     /// term. Use evolved_operator_terms() when positions must mean something.
     auto contract_partially(const VecD &parameters, bool inplace) -> VecD;
 
+    /// Replace the evolved coefficients -- the operator's in Heisenberg, the state's in Schrodinger -- with `coeffs`,
+    /// laid out as contract_partially() returns them: this rank's shard blocks in ascending shard order, size()
+    /// entries in total. With `forget_graph` the graph is dropped as by an in-place contraction; otherwise it replays
+    /// on top of the loaded values. Every rank calls it with the same `forget_graph`, each passing its own blocks; it
+    /// makes no MPI call. A length other than size() throws std::invalid_argument before anything changes. Afterwards
+    /// earlier functionals reject calls and term_expectation_values() refuses in Heisenberg.
+    auto load_coefficients(std::span<const double> coeffs, bool forget_graph) -> void;
+
     /// Decoded (indices, coefficient) terms with |coeff| >= atol (atol = 0 keeps stored zeros), over every store of
     /// this rank, each decoded by its own index; rank-local, so the global operator is the union over ranks.
     /// Coefficients are rounded to 1e-12. Contracts non-inplace. Core term excluded.
@@ -386,7 +395,7 @@ public:
     /// In Heisenberg, only initial-operator terms give their true expectation value: a row created
     /// mid-circuit gives the derivative of expectation_value() with respect to its coefficient, and a term
     /// absent from the evolved operator throws OperatorTermNotFound. Throws GraphStateConflict once
-    /// propagate() or an in-place contract_partially() has absorbed gates into the operator.
+    /// propagate(), an in-place contract_partially() or load_coefficients() has replaced the operator's coefficients.
     ///
     /// In Schrodinger, any term gives its expectation value under the truncated evolved state, and an
     /// absent term reads 0.
@@ -421,8 +430,8 @@ private:
     size_t initial_operator_epoch_{0};
 
     // Whether term_expectation_values() must refuse: set once a Heisenberg operator has absorbed gates in
-    // place (propagate(), or an in-place contract_partially()). The values need those gates' adjoint, which
-    // is not kept, so the flag is never cleared, not even by update_initial_operator().
+    // place (propagate(), an in-place contract_partially(), or load_coefficients()). The values need those
+    // gates' adjoint, which is not kept, so the flag is never cleared, not even by update_initial_operator().
     bool heisenberg_gates_absorbed_{false};
 
     bool routing_coverage_reported_{false}; // report_routing_coverage_ warns once per propagator

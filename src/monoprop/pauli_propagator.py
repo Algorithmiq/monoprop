@@ -301,10 +301,11 @@ class PauliPropagator(MonomialPropagator[PauliOperator]):
         Raises:
             TypeError: If a term is not a [Pauli][monoprop.pauli.Pauli].
             RuntimeError: In the Heisenberg picture, if a term is absent from the evolved operator,
-                or once [propagate][monoprop.monomial_propagator.MonomialPropagator.propagate] or an
+                or once [propagate][monoprop.monomial_propagator.MonomialPropagator.propagate], an
                 in-place
                 [contract_partially][monoprop.monomial_propagator.MonomialPropagator.contract_partially]
-                has absorbed gates into the operator.
+                or [load_coefficients][monoprop.monomial_propagator.MonomialPropagator.load_coefficients]
+                has replaced the operator's coefficients.
         """
         values = super().term_expectation_values(terms, parameters)
         return np.ascontiguousarray(values.real)
