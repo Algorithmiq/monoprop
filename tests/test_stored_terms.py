@@ -37,8 +37,6 @@ from tests.test_blockwise_truncation import (
     _retired_rows,
 )
 
-ROUNDING = 1e12
-
 
 def _built_propagator(seed: int, schrodinger_cutoff: int | None, *, blockwise=False):
     rng = np.random.default_rng(seed)
@@ -52,13 +50,6 @@ def _built_propagator(seed: int, schrodinger_cutoff: int | None, *, blockwise=Fa
     blocks = _random_runs(rng, len(gates)) if blockwise else None
     mp.build_graph(circuit, truncation_blocks=blocks)
     return mp, theta
-
-
-def _round(value: complex) -> complex:
-    return complex(
-        np.round(value.real * ROUNDING) / ROUNDING,
-        np.round(value.imag * ROUNDING) / ROUNDING,
-    )
 
 
 def _spilled(store: dict) -> dict[int, np.ndarray]:
@@ -89,7 +80,7 @@ def _decoded_terms(mp, coeffs: np.ndarray) -> dict[tuple[int, ...], complex]:
             weight = len(indices)
             phase = 1j ** (weight * (weight - 1) // 2 % 4)
             assert indices not in terms
-            terms[indices] = _round(coeffs[offset + row] * phase)
+            terms[indices] = complex(np.round(coeffs[offset + row] * phase, 12))
         offset += store["positions"].shape[0]
     assert offset == len(coeffs) == mp.size()
     return terms
@@ -123,15 +114,8 @@ def test_bit_position_of_majorana_index(monkeypatch):
     width = mp.stored_position_width
     assert width >= 2 * num_modes
     (store,) = mp.stored_terms()
-    rows = {
-        tuple(
-            sorted(
-                int(b) for b in store["positions"][i, 1 : 1 + store["positions"][i, 0]]
-            )
-        )
-        for i in range(store["positions"].shape[0])
-    }
-    assert rows == {tuple(sorted(width - 1 - j for j in term)) for term in terms}
+    rows = {_row_indices(store, i, width) for i in range(store["positions"].shape[0])}
+    assert rows == set(terms)
 
 
 def test_positions_are_read_only():
@@ -147,7 +131,6 @@ def test_positions_share_the_store_memory():
     first = mp.stored_terms()[0]["positions"]
     second = mp.stored_terms()[0]["positions"]
     assert first.__array_interface__["data"][0] == second.__array_interface__["data"][0]
-    assert np.shares_memory(first, second)
     assert not first.flags.owndata
 
 
@@ -167,7 +150,6 @@ def test_wide_row_is_listed_as_spilled(threads, monkeypatch):
     wide = tuple(range(14))
     terms = {wide: 1j, (0, 1): 1j}
     mp = MajoranaPropagator(MajoranaOperator(terms, num_modes), STATE, cutoff=4)
-    width = mp.stored_position_width
     (store,) = [s for s in mp.stored_terms() if len(s["spilled_rows"])]
     positions = store["positions"]
     marker = np.iinfo(positions.dtype).max
@@ -178,7 +160,7 @@ def test_wide_row_is_listed_as_spilled(threads, monkeypatch):
     assert store["spilled_positions"].dtype == positions.dtype
     bits = _spilled(store)[spilled_rows[0]]
     assert list(bits) == sorted(bits)
-    assert tuple(sorted(width - 1 - int(b) for b in bits)) == wide
+    assert tuple(sorted(mp.stored_position_width - 1 - int(b) for b in bits)) == wide
 
 
 def test_pauli_slot_bit_position(monkeypatch):
