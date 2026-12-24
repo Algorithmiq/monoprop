@@ -785,7 +785,7 @@ auto MonomialPropagator<NumModes>::contract_blocks_(const VecD &parameters,
 }
 
 template <size_t NumModes>
-auto MonomialPropagator<NumModes>::load_coefficients(const VecD &coeffs, bool forget_graph) -> void {
+auto MonomialPropagator<NumModes>::load_coefficients(std::span<const double> coeffs, bool forget_graph) -> void {
     run_operation_(false, [&](bool &mutation_started) {
         const size_t threads = shards_.size();
         std::vector<size_t> offsets(threads + 1, 0);
@@ -804,9 +804,8 @@ auto MonomialPropagator<NumModes>::load_coefficients(const VecD &coeffs, bool fo
             // Bring the picture up to date first, as an in-place contraction does, so no pending initial entry or
             // unscored state row is applied over the loaded values later.
             static_cast<void>(state.op.current_picture(schrodinger_));
-            const auto first = coeffs.begin() + static_cast<std::ptrdiff_t>(offsets[shard]);
-            const auto last = coeffs.begin() + static_cast<std::ptrdiff_t>(offsets[shard + 1]);
-            (schrodinger_ ? state.op.state_coeffs : state.op.op_coeffs).assign(first, last);
+            const auto block = coeffs.subspan(offsets[shard], offsets[shard + 1] - offsets[shard]);
+            (schrodinger_ ? state.op.state_coeffs : state.op.op_coeffs).assign(block.begin(), block.end());
             if (forget_graph) {
                 state.graph = MPGraph(schrodinger_);
             }
@@ -815,7 +814,6 @@ auto MonomialPropagator<NumModes>::load_coefficients(const VecD &coeffs, bool fo
         if (!schrodinger_) {
             heisenberg_gates_absorbed_ = true;
         }
-        routing_coverage_reported_ = true;
     });
 }
 
@@ -962,10 +960,10 @@ auto MonomialPropagator<NumModes>::term_expectation_values(const VecD &parameter
     return run_operation_(true, [&](bool &mutation_started) -> std::vector<std::complex<double>> {
         // Absorbed gates are no longer in the graph, so the replay would silently leave them out of every value.
         if (heisenberg_gates_absorbed_) {
-            throw GraphStateConflict("term_expectation_values() is unavailable once propagate() or an in-place "
-                                     "contract_partially() has absorbed gates into a Heisenberg operator, because "
-                                     "the values would miss those gates. Call it after build_graph() and before "
-                                     "contracting in place.");
+            throw GraphStateConflict("term_expectation_values() is unavailable once propagate(), an in-place "
+                                     "contract_partially() or load_coefficients() has replaced the coefficients of a "
+                                     "Heisenberg operator, because the values would miss the absorbed gates. Call it "
+                                     "after build_graph() and before contracting in place or loading.");
         }
         // Checked: these are user-supplied indices (see evolved_operator_coefficients()).
         const auto keys = generators_(terms);

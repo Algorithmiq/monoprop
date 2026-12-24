@@ -631,8 +631,10 @@ class MonomialPropagator(ABC, Generic[T_op]):
         ``coeffs`` has the layout it returns (this rank's store blocks in store order) and one entry per stored
         term ([size][monoprop.monomial_propagator.MonomialPropagator.size]). They replace the operator's
         coefficients in the Heisenberg picture and the state's in the Schrodinger picture; the core term is
-        unchanged. Rank-local. Functionals created before the call reject later calls. Load into a copy
-        (``copy.deepcopy``) to evaluate other coefficients without touching this propagator.
+        unchanged. Every rank calls it with the same ``forget_graph``, each passing its own blocks.
+        Functionals created before the call reject later calls, and in the Heisenberg picture
+        [term_expectation_values][monoprop.monomial_propagator.MonomialPropagator.term_expectation_values]
+        raises afterwards.
 
         Args:
             coeffs: One coefficient per stored term, in contract_partially's layout.
@@ -643,7 +645,9 @@ class MonomialPropagator(ABC, Generic[T_op]):
         Raises:
             ValueError: ``coeffs`` does not have one entry per stored term.
         """
-        self._simulator.load_coefficients(np.asarray(coeffs, dtype=float), forget_graph)
+        self._simulator.load_coefficients(
+            np.ascontiguousarray(coeffs, dtype=np.float64), forget_graph
+        )
         if forget_graph:
             self._n_params = 0
 
@@ -790,8 +794,8 @@ class MonomialPropagator(ABC, Generic[T_op]):
             TypeError: If a term is of the wrong form for the front-end.
             ValueError: If a term is not a canonical monomial.
             RuntimeError: In the Heisenberg picture, if a term is absent from the evolved
-                operator, or once [propagate][] or an in-place [contract_partially][] has absorbed
-                gates into the operator.
+                operator, or once [propagate][], an in-place [contract_partially][] or
+                [load_coefficients][] has replaced the operator's coefficients.
         """
         slots = self._encode_terms(list(terms))
         return np.asarray(
