@@ -55,6 +55,8 @@ _TEAMS = (1, 2, 4)
 _FIXTURES = [
     ("random_exact", "heisenberg"),
     ("random_exact", "schrodinger"),
+    ("random_jw", "heisenberg"),
+    ("random_jw", "schrodinger"),
     ("pauli_deep", "heisenberg"),
     ("pauli_deep", "schrodinger"),
 ]
@@ -364,7 +366,12 @@ def test_multirank_agrees_across_geometries(
 
 @needs_mpi_launch
 @pytest.mark.parametrize(
-    ("fixture", "picture"), [_FIXTURES[0], _FIXTURES[1], _FIXTURES[3]]
+    ("fixture", "picture"),
+    [
+        ("random_exact", "heisenberg"),
+        ("random_exact", "schrodinger"),
+        ("pauli_deep", "schrodinger"),
+    ],
 )
 def test_multirank_splitmix_three_processes(
     fixture: str, picture: str, tmp_path: Path
