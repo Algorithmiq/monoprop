@@ -657,6 +657,55 @@ class MonomialPropagator(ABC, Generic[T_op]):
         if forget_graph:
             self._n_params = 0
 
+    @property
+    def stored_position_width(self) -> int:
+        """Bit width of the bitsets [stored_terms][] positions refer to.
+
+        Twice the compiled mode width, which can exceed ``2 * num_modes``.
+        """
+        return 2 * self._simulator.storage_num_modes
+
+    def stored_terms(self) -> list[dict[str, np.ndarray]]:
+        """Return read-only access to the stored terms of each internal store.
+
+        One entry per internal store of this rank (one per thread of the budget captured at
+        construction), in the store order [contract_partially][] concatenates its blocks in. Row
+        ``i`` of store ``s`` is the term whose coefficient is
+        ``contract_partially(parameters, inplace=False)[offset_s + i]``, with ``offset_s`` the
+        summed row counts of the earlier stores.
+
+        A row is a bitset of width [stored_position_width][]. Majorana index ``j`` is bit
+        ``stored_position_width - 1 - j`` (symplectic slot ``j`` in the Pauli basis), so ascending
+        bit positions are descending indices.
+
+        The coefficients are the stored ones: in the Majorana basis, the evolved-operator coefficient
+        of a row of weight ``w`` is the stored value times ``1j ** (w * (w - 1) // 2 % 4)``.
+
+        Each entry is a dict with the keys:
+
+        - ``"positions"``: read-only array of shape ``(n_rows, stride)`` and dtype ``uint8``,
+          ``uint16`` or ``uint32``, by the stored width. In row ``i``, ``positions[i, 0]`` is the
+          number of set bits ``c``, or the dtype's maximum for a spilled row (too wide to be stored
+          inline); ``positions[i, 1:1 + c]`` are the set bit positions, ascending. Entries past them
+          are unspecified.
+        - ``"spilled_rows"``: the row indices of the spilled rows, ascending (copied).
+        - ``"spilled_offsets"``: ``len(spilled_rows) + 1`` offsets into ``spilled_positions`` (copied).
+        - ``"spilled_positions"``: the ascending set bit positions of every spilled row, concatenated;
+          row ``spilled_rows[k]`` holds
+          ``spilled_positions[spilled_offsets[k]:spilled_offsets[k + 1]]`` (copied).
+
+        Warning:
+            ``positions`` views the store's memory without a copy. Do not hold it across a call
+            that changes the propagator: [build_graph][], [propagate][], an in-place
+            [contract_partially][], [update_initial_operator][] or a truncation. The arrays keep
+            the propagator alive, not the memory they view, which such a call may move or free.
+            Take a copy of what must outlive it.
+
+        Returns:
+            One dict per internal store of this rank, with the keys above.
+        """
+        return self._simulator.stored_terms()
+
     @abstractmethod
     def evolved_operator(
         self,

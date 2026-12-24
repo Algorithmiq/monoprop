@@ -221,6 +221,30 @@ auto MonomialPropagator<NumModes>::sole_shard_(const char *what) -> detail::shar
 }
 
 template <size_t NumModes>
+auto MonomialPropagator<NumModes>::stored_terms() const -> std::vector<StoredTermsView<NumModes>> {
+    require_valid_();
+    std::vector<StoredTermsView<NumModes>> views;
+    views.reserve(shards_.size());
+    for (const auto &state : shards_) {
+        const auto &op = state->op;
+        const auto &store = *op.store;
+        auto &view = views.emplace_back();
+        view.positions = store.row_buffer();
+        view.stride = store.stride();
+        view.spilled_rows = store.spilled_rows();
+        view.spilled_offsets.reserve(view.spilled_rows.size() + 1);
+        view.spilled_offsets.push_back(0);
+        for (const size_t row : view.spilled_rows) {
+            store.for_each_position(row, [&view](size_t bit) {
+                view.spilled_positions.push_back(static_cast<typename StoredTermsView<NumModes>::PosT>(bit));
+            });
+            view.spilled_offsets.push_back(view.spilled_positions.size());
+        }
+    }
+    return views;
+}
+
+template <size_t NumModes>
 auto MonomialPropagator<NumModes>::graph_size() const -> std::pair<size_t, size_t> {
     require_valid_();
     auto total = std::pair<size_t, size_t>{0, 0};

@@ -17,11 +17,13 @@
 #include <algorithm>
 #include <cctype>
 #include <complex>
+#include <cstdint>
 #include <format>
 #include <functional>
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <nanobind/nanobind.h>
@@ -63,6 +65,14 @@ auto cutoff_type_enum_2_str(CutoffType cutoff_type) -> std::string;
 
 auto basis_str_2_enum(const std::string &basis) -> Basis;
 auto basis_enum_2_str(Basis basis) -> std::string;
+
+/** @brief Moves `values` into a NumPy array that owns them. */
+template <typename T>
+auto owned_array(std::vector<T> &&values) -> nb::ndarray<nb::numpy, T, nb::ndim<1>> {
+    auto *held = new std::vector<T>(std::move(values));
+    const nb::capsule release(held, [](void *p) noexcept { delete static_cast<std::vector<T> *>(p); });
+    return {held->data(), {held->size()}, release};
+}
 
 /** @brief The operator memory breakdown as the dict `operator_memory_breakdown()` returns. */
 template <size_t NumModes>
@@ -168,6 +178,28 @@ auto bind_monomial_propagator(nb::module_ &mod) -> void {
         "coeffs"_a,
         "forget_graph"_a = false,
         "Replace the evolved coefficients (contract_partially's layout), optionally dropping the graph");
+
+    // The row buffers are viewed in place; their owner is this Python object, so a view keeps the propagator alive.
+    cls.def(
+        "stored_terms",
+        [](const MonomialPropagator<NumModes> &self) {
+            using PosT = typename StoredTermsView<NumModes>::PosT;
+            auto views = self.stored_terms();
+            const nb::handle owner = nb::find(self);
+            nb::list entries;
+            for (auto &view : views) {
+                nb::dict entry;
+                const size_t rows = view.positions.size() / view.stride;
+                entry["positions"] =
+                    nb::ndarray<nb::numpy, const PosT, nb::ndim<2>>(view.positions.data(), {rows, view.stride}, owner);
+                entry["spilled_rows"] = owned_array(std::move(view.spilled_rows));
+                entry["spilled_offsets"] = owned_array(std::move(view.spilled_offsets));
+                entry["spilled_positions"] = owned_array(std::move(view.spilled_positions));
+                entries.append(entry);
+            }
+            return entries;
+        },
+        "Read-only views of the stored terms of every store, in contract_partially's store order");
 
     cls.def("propagate",
             &MonomialPropagator<NumModes>::propagate,
