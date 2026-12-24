@@ -246,8 +246,10 @@ auto support_cutoff(const Monomial<NumModes> &mono, unsigned int cutoff) -> bool
     return support_cutoff<NumModes>(mono, cutoff, NumModes);
 }
 
-// Rewrites a monomial in another basis: each set slot pos is replaced by row 2*NumModes - pos - 1 of the table, and
-// the rows are multiplied (XOR, phases dropped).
+/*!
+ * \brief Rewrites a monomial in another basis: each set slot pos is replaced by row 2*NumModes - pos - 1 of the table,
+ * and the rows are multiplied (XOR, phases dropped).
+ */
 template <size_t NumModes>
 auto change_basis(const Monomial<NumModes> &maj, const MonomialList<NumModes> &basis) -> Monomial<NumModes> {
     Monomial<NumModes> new_maj;
@@ -286,10 +288,9 @@ struct SupportCutoff {
 /*!
  * \brief Length or support cutoff measured on the monomial rewritten by change_basis.
  *
- * The rewritten monomial is only measured, never stored. A monomial fully paired after the rewrite is kept, as by
- * length_cutoff and support_cutoff. CutoffEvaluator lets scan workers call this concurrently: it must stay immutable
- * after construction and read nothing outside itself (no caches, no mutable members, no outside references). Copies
- * share one read-only table.
+ * A monomial fully paired after the rewrite is kept, as by length_cutoff and support_cutoff. CutoffEvaluator lets scan
+ * workers call this concurrently: it must stay immutable and read nothing outside itself. Copies share one read-only
+ * table.
  */
 template <size_t NumModes>
 class BasisChangeCutoff final {
@@ -349,10 +350,9 @@ public:
      * \brief Whether scan workers may evaluate this cutoff concurrently.
      *
      * True only when the predicate is one of the typed built-in cutoffs (LengthCutoff, SupportCutoff,
-     * BasisChangeCutoff), whose evaluation reads only their own immutable fields. The match is on the exact type, so
-     * a wrapper around one of them is opaque. Any other predicate is opaque, even a stateless lambda: the evaluator
-     * cannot inspect it, and a const std::function says nothing about what its target does. Opaque predicates keep
-     * the serial scan.
+     * BasisChangeCutoff), whose evaluation reads only their own immutable fields. Any other predicate is opaque, even
+     * a stateless lambda or a wrapper around a typed cutoff: the evaluator cannot inspect it, and a const std::function
+     * says nothing about what its target does. Opaque predicates keep the serial scan.
      */
     auto parallel_safe() const noexcept -> bool {
         return length_cutoff_ != nullptr || support_cutoff_ != nullptr || basis_change_cutoff_ != nullptr;
@@ -393,7 +393,8 @@ public:
         return cutoff_fn_(mono);
     }
 
-    /*! @brief True for the built-in cutoffs; a custom CutoffFn needs the dense monomial. */
+    /*! @brief True for LengthCutoff and SupportCutoff; any other cutoff, BasisChangeCutoff included, needs the dense
+     *  monomial. */
     [[nodiscard]] auto has_positions_form() const -> bool {
         return length_cutoff_ != nullptr || support_cutoff_ != nullptr;
     }

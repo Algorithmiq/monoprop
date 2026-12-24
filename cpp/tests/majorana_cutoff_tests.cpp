@@ -28,6 +28,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "PauliTestOracle.h"
 #include "monoprop/TypeAliases.h"
 #include "monoprop/algebra/Algebra.h"
 #include "monoprop/algebra/MajoranaAlgebra.h"
@@ -234,16 +235,7 @@ BOOST_AUTO_TEST_CASE(majorana_cutoff_evaluator_dispatch_and_popcount) {
 // shortcuts that read the unrewritten monomial (popcount accept, positions form, slot bound) may apply to it.
 BOOST_AUTO_TEST_CASE(majorana_cutoff_basis_change_evaluator) {
     constexpr size_t N = 8;
-    // Jordan-Wigner table: row s is slot s times the Z string on the slots of the lower modes.
-    MonomialList<N> table;
-    for (size_t s = 0; s < 2 * N; ++s) {
-        VecZ idx;
-        for (size_t z = 0; z < s - (s % 2); ++z) {
-            idx.push_back(z);
-        }
-        idx.push_back(s);
-        table.push_back(indices_to_bitset<N>(idx));
-    }
+    const auto table = pauli_oracle::jw_basis<N>(N);
     constexpr unsigned int cutoff = 2;
     for (const auto cutoff_type : {CutoffType::Length, CutoffType::Support}) {
         BOOST_TEST_CONTEXT("support=" << (cutoff_type == CutoffType::Support)) {

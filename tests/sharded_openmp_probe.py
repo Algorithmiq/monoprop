@@ -92,11 +92,7 @@ class _Problem:
     def __init__(self, name: str, picture: str) -> None:
         self.schrodinger = picture == "schrodinger"
         self.basis_change: list[list[int]] | None = None
-        {
-            "random_exact": self._random_exact,
-            "random_jw": self._random_jw,
-            "pauli_deep": self._pauli_deep,
-        }[name]()
+        getattr(self, f"_{name}")()
         if self.schrodinger:
             self.kwargs["schrodinger_cutoff"] = self.kwargs["cutoff"]
 
