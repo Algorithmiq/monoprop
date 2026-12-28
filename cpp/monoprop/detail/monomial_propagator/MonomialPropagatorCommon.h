@@ -69,7 +69,7 @@ inline auto gate_arrays(const MPGraph &graph) -> std::pair<VecZ, VecD> {
     for (size_t layer = 0; layer < count; ++layer) {
         const auto traversal = graph.get_layer_traversal(layer);
         const size_t optimizer_index = count - 1 - layer;
-        parameter_mapping[optimizer_index] = traversal.param_index();
+        parameter_mapping[optimizer_index] = graph.get_layer(layer).param_index();
         gen_coeffs[optimizer_index] = traversal.gen_coeff();
     }
     return {std::move(parameter_mapping), std::move(gen_coeffs)};

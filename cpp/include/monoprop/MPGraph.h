@@ -76,16 +76,17 @@ public:
           layers_(std::move(layers)),
           newest_first_(newest_first.value_or(schrodinger)) {}
 
-    /// Gate info (param_index, gen_coeff, gate_index) is written onto `storage` here while it is still
-    /// mutable, before it is frozen into the Layer's shared const core.
+    /// gen_coeff and gate_index are written onto `storage` here while it is still mutable, before it is frozen into the
+    /// Layer's shared const core; param_index goes onto the Layer, so that relabelling leaves the core shared.
     auto append(std::shared_ptr<LayerCore> storage,
                 size_t param_index = 0,
                 double gen_coeff = 0.0,
                 size_t gate_index = 0) -> void {
-        storage->param_index = param_index;
         storage->gen_coeff = gen_coeff;
         storage->gate_index = gate_index;
-        append_layer(Layer(std::move(storage)));
+        Layer layer(std::move(storage));
+        layer.set_param_index(param_index);
+        append_layer(std::move(layer));
     }
 
     /// Slice the graph at `key` (the number of earliest operations to include); `contract` also removes

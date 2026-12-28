@@ -14,8 +14,11 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
 #include <type_traits>
+#include <vector>
 
+#include "PropagatorTestAccess.h"
 #include "TestUtilities.h"
 #include "monoprop/MonomialPropagator.h"
 #include "monoprop/detail/mpi/MPICompat.h"
@@ -107,4 +110,54 @@ BOOST_FIXTURE_TEST_CASE(copy_constructed_simulator_index_valid, ExampleDataFix) 
         }
     });
     BOOST_TEST(all_found);
+}
+
+// The parameter index lives on each propagator's own layers, so relabelling a copy, also after extending it, neither
+// copies the shared cores nor changes the source. The build_graph_* prefix also runs this case in the T = 4 launch.
+BOOST_FIXTURE_TEST_CASE(build_graph_relabel_keeps_layer_cores_shared, ExampleDataFix) {
+    SimulatorConfig cfg{.comm = MPI_COMM_SELF};
+    auto source = build_simulator<n_modes>(data, cfg);
+    source.build_graph(data.majoranas, data.param_inds, data.gen_coeffs);
+    const size_t layers = source.graph_layers();
+    BOOST_REQUIRE(layers > 0U);
+    const auto mapping = source.parameter_mapping();
+
+    using Access = monoprop::detail::PropagatorTestAccess<n_modes>;
+    const auto shares_cores = [&](const auto &copy) {
+        const auto &ours = Access::shards(source);
+        const auto &theirs = Access::shards(copy);
+        for (size_t shard = 0; shard < ours.size(); ++shard) {
+            for (size_t layer = 0; layer < layers; ++layer) {
+                if (ours[shard]->graph.get_layer(layer).shared_core()
+                    != theirs[shard]->graph.get_layer(layer).shared_core()) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+    // The rotation a Heisenberg extension applies: the newest parameters move to the front.
+    const auto rotated = [](VecZ indices, size_t shift) {
+        const size_t count = *std::ranges::max_element(indices) + 1;
+        std::ranges::for_each(indices, [&](size_t &index) { index = (index + shift) % count; });
+        return indices;
+    };
+
+    auto copy = source;
+    copy.set_parameter_mapping(rotated(mapping, 1));
+    BOOST_TEST(copy.parameter_mapping() == rotated(mapping, 1), boost::test_tools::per_element());
+    BOOST_TEST(source.parameter_mapping() == mapping, boost::test_tools::per_element());
+    BOOST_TEST(shares_cores(copy));
+
+    auto extended = source;
+    extended.build_graph({data.majoranas.front()}, {data.parameters.size()}, {data.gen_coeffs.front()});
+    extended.set_parameter_mapping(rotated(extended.parameter_mapping(), 1));
+    BOOST_TEST(extended.graph_layers() == layers + 1);
+    BOOST_TEST(source.parameter_mapping() == mapping, boost::test_tools::per_element());
+    BOOST_TEST(shares_cores(extended));
+
+    // The new gate at angle zero, in front, leaves the source's energy.
+    VecD parameters{0.0};
+    parameters.insert(parameters.end(), data.parameters.begin(), data.parameters.end());
+    BOOST_CHECK_SMALL(extended.expectation_value(parameters) - source.expectation_value(data.parameters), 1e-12);
 }
