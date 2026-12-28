@@ -24,15 +24,18 @@
 #include <limits>
 #include <random>
 #include <span>
+#include <tuple>
 #include <type_traits>
 #include <unordered_set>
 #include <vector>
 
+#include "PauliTestOracle.h"
 #include "monoprop/TypeAliases.h"
 #include "monoprop/algebra/Algebra.h"
 #include "monoprop/algebra/MajoranaAlgebra.h"
 #include "monoprop/core/Monomial.h"
 #include "monoprop/detail/evolution/layer_build/PartnerMerge.h"
+#include "monoprop/detail/monomial_propagator/MonomialPropagatorCommon.h"
 
 using namespace monoprop;
 using cd = std::complex<double>;
@@ -227,6 +230,58 @@ BOOST_AUTO_TEST_CASE(majorana_cutoff_evaluator_dispatch_and_popcount) {
     paired.set(2);
     paired.set(3);
     BOOST_TEST(length_ev.passes_with_popcount(paired, 10));
+}
+
+// The basis-change cutoff is typed, so scan workers may run it, and it measures the rewritten monomial: none of the
+// shortcuts that read the unrewritten monomial (popcount accept, positions form, slot bound) may apply to it.
+using BasisChangeModes = std::tuple<std::integral_constant<size_t, 8>, std::integral_constant<size_t, 70>>;
+BOOST_AUTO_TEST_CASE_TEMPLATE(majorana_cutoff_basis_change_evaluator, Modes, BasisChangeModes) {
+    constexpr size_t N = Modes::value;
+    const auto table = pauli_oracle::jw_basis<N>(N);
+    constexpr unsigned int cutoff = 2;
+    for (const auto cutoff_type : {CutoffType::Length, CutoffType::Support}) {
+        BOOST_TEST_CONTEXT("support=" << (cutoff_type == CutoffType::Support)) {
+            const auto fn = detail::cutoff_function_basis_change<N>(cutoff_type, cutoff, table);
+            const detail::CutoffEvaluator<N> ev(fn);
+            BOOST_TEST(ev.parallel_safe());
+            BOOST_TEST((ev.length_cutoff() == nullptr));
+            BOOST_TEST((ev.support_cutoff() == nullptr));
+            BOOST_TEST(!ev.has_positions_form());
+            BOOST_TEST(!ev.max_slot_bound().has_value());
+
+            std::mt19937_64 rng(0xBA5EC4A6U);
+            std::bernoulli_distribution bit(2.0 / N);
+            for (int k = 0; k < 2000; ++k) {
+                Monomial<N> mono;
+                for (size_t b = 0; b < 2 * N; ++b) {
+                    if (bit(rng)) {
+                        mono.set(b);
+                    }
+                }
+                const auto mapped = change_basis<N>(mono, table);
+                const bool expected = cutoff_type == CutoffType::Length ? length_cutoff<N>(mapped, cutoff)
+                                                                        : support_cutoff<N>(mapped, cutoff);
+                BOOST_TEST(ev(mono) == expected);
+                BOOST_TEST(ev.passes_with_popcount(mono, mono.count()) == expected);
+            }
+
+            // A single slot passes the unrewritten popcount test but can be long after the rewrite.
+            size_t trapped = 0;
+            for (size_t b = 0; b < 2 * N; ++b) {
+                Monomial<N> single;
+                single.set(b);
+                if (!ev(single)) {
+                    BOOST_TEST(!ev.passes_with_popcount(single, 1));
+                    ++trapped;
+                }
+            }
+            BOOST_TEST(trapped > 0U);
+
+            // The evaluator matches the exact type only: a wrapper around the typed cutoff stays opaque.
+            const CutoffFn<N> wrapped = [fn](const Monomial<N> &mono) { return fn(mono); };
+            BOOST_TEST(!detail::CutoffEvaluator<N>(wrapped).parallel_safe());
+        }
+    }
 }
 
 // interleave_phase (reference prefix-XOR scan) must equal the masked-parity form used on the hot path.
