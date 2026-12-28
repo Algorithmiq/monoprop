@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Generic, TypeVar
+from typing import TYPE_CHECKING, Generic, Protocol, TypeVar
 
 import numpy as np
 
@@ -58,6 +58,40 @@ if TYPE_CHECKING:
     OperatorTerm = Majorana | Pauli | Sequence[int] | np.ndarray
 
 logger = logging.getLogger(__name__)
+
+
+class StoredTermsView(Protocol):
+    """Read-only view of the terms one internal store holds.
+
+    [stored_terms][monoprop.monomial_propagator.MonomialPropagator.stored_terms] returns one per store and
+    says what a row means and how long ``positions`` stays valid.
+    """
+
+    @property
+    def positions(self) -> np.ndarray:
+        """The rows, viewing the store's memory without a copy.
+
+        Shape ``(n_rows, stride)`` and dtype ``uint8``, ``uint16`` or ``uint32``, by the stored width. In
+        row ``i``, ``positions[i, 0]`` is the number of set bits ``c``, or the dtype's maximum for a spilled
+        row (too wide to be stored inline); ``positions[i, 1:1 + c]`` are the set bit positions, ascending.
+        Entries past them are unspecified.
+        """
+
+    @property
+    def spilled_rows(self) -> np.ndarray:
+        """The row indices of the spilled rows, ascending."""
+
+    @property
+    def spilled_offsets(self) -> np.ndarray:
+        """``len(spilled_rows) + 1`` offsets into ``spilled_positions``."""
+
+    @property
+    def spilled_positions(self) -> np.ndarray:
+        """The ascending set bit positions of every spilled row, concatenated.
+
+        Row ``spilled_rows[k]`` holds ``spilled_positions[spilled_offsets[k]:spilled_offsets[k + 1]]``.
+        """
+
 
 T_op = TypeVar("T_op", MajoranaOperator, PauliOperator)
 
@@ -656,6 +690,42 @@ class MonomialPropagator(ABC, Generic[T_op]):
         )
         if forget_graph:
             self._n_params = 0
+
+    @property
+    def stored_position_width(self) -> int:
+        """Bit width of the bitsets [stored_terms][] positions refer to.
+
+        Twice the compiled mode width, which can exceed ``2 * num_modes``.
+        """
+        return 2 * self._simulator.storage_num_modes
+
+    def stored_terms(self) -> list[StoredTermsView]:
+        """Return read-only access to the stored terms of each internal store.
+
+        One entry per internal store of this rank (one per thread of the budget captured at
+        construction), in the store order [contract_partially][] concatenates its blocks in. Row
+        ``i`` of store ``s`` is the term whose coefficient is
+        ``contract_partially(parameters, inplace=False)[offset_s + i]``, with ``offset_s`` the
+        summed row counts of the earlier stores.
+
+        A row is a bitset of width [stored_position_width][]. Majorana index ``j`` is bit
+        ``stored_position_width - 1 - j`` (symplectic slot ``j`` in the Pauli basis), so ascending
+        bit positions are descending indices.
+
+        The coefficients are the stored ones: in the Majorana basis, the evolved-operator coefficient
+        of a row of weight ``w`` is the stored value times ``1j ** (w * (w - 1) // 2 % 4)``.
+
+        Warning:
+            ``positions`` views the store's memory without a copy. Do not hold it across a call
+            that changes the propagator: [build_graph][], [propagate][], an in-place
+            [contract_partially][], [update_initial_operator][] or a truncation. The arrays keep
+            the propagator alive, not the memory they view, which such a call may move or free.
+            Take a copy of what must outlive it.
+
+        Returns:
+            One [StoredTermsView][monoprop.monomial_propagator.StoredTermsView] per internal store of this rank.
+        """
+        return self._simulator.stored_terms()
 
     @abstractmethod
     def evolved_operator(

@@ -17,11 +17,13 @@
 #include <algorithm>
 #include <cctype>
 #include <complex>
+#include <cstdint>
 #include <format>
 #include <functional>
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <nanobind/nanobind.h>
@@ -64,6 +66,41 @@ auto cutoff_type_enum_2_str(CutoffType cutoff_type) -> std::string;
 auto basis_str_2_enum(const std::string &basis) -> Basis;
 auto basis_enum_2_str(Basis basis) -> std::string;
 
+/** @brief A read-only NumPy view of `values`, a member of the bound object `owner`, which the array keeps alive. */
+template <typename T, typename Owner>
+auto member_array(const std::vector<T> &values, const Owner &owner) -> nb::ndarray<nb::numpy, const T, nb::ndim<1>> {
+    return {values.data(), {values.size()}, nb::find(owner)};
+}
+
+/** @brief Binds StoredTermsView; its arrays are read-only and keep the view alive. */
+template <size_t NumModes>
+auto bind_stored_terms_view(nb::module_ &mod) -> void {
+    using View = StoredTermsView<NumModes>;
+    using Positions = nb::ndarray<nb::numpy, const typename View::PosT, nb::ndim<2>>;
+
+    nb::class_<View>(mod, std::format("StoredTermsView{:03d}", NumModes).c_str())
+        .def_prop_ro(
+            "positions",
+            [](const View &self) {
+                return Positions(self.positions.data(),
+                                 {self.positions.size() / self.stride, self.stride},
+                                 nb::find(self));
+            },
+            "The row buffer, one row per term, without a copy")
+        .def_prop_ro(
+            "spilled_rows",
+            [](const View &self) { return member_array(self.spilled_rows, self); },
+            "The spilled rows, ascending")
+        .def_prop_ro(
+            "spilled_offsets",
+            [](const View &self) { return member_array(self.spilled_offsets, self); },
+            "Where each spilled row starts in spilled_positions, and the end")
+        .def_prop_ro(
+            "spilled_positions",
+            [](const View &self) { return member_array(self.spilled_positions, self); },
+            "The set bit positions of every spilled row, concatenated");
+}
+
 /** @brief The operator memory breakdown as the dict `operator_memory_breakdown()` returns. */
 template <size_t NumModes>
 auto operator_breakdown_dict(const monoprop::detail::MPOperatorMemoryBreakdown<NumModes> &b)
@@ -91,6 +128,8 @@ auto operator_breakdown_dict(const monoprop::detail::MPOperatorMemoryBreakdown<N
 template <size_t NumModes>
 auto bind_monomial_propagator(nb::module_ &mod) -> void {
     using namespace monoprop;
+
+    bind_stored_terms_view<NumModes>(mod);
 
     auto name = std::format("MonomialPropagator{:03d}", NumModes);
     auto cls = nb::class_<MonomialPropagator<NumModes>>(mod, name.c_str());
@@ -168,6 +207,21 @@ auto bind_monomial_propagator(nb::module_ &mod) -> void {
         "coeffs"_a,
         "forget_graph"_a = false,
         "Replace the evolved coefficients (contract_partially's layout), optionally dropping the graph");
+
+    // The row buffers are viewed in place, so each view keeps this propagator alive.
+    cls.def(
+        "stored_terms",
+        [](const MonomialPropagator<NumModes> &self) {
+            const nb::object owner = nb::find(self);
+            nb::typed<nb::list, StoredTermsView<NumModes>> entries;
+            for (auto &view : self.stored_terms()) {
+                const nb::object entry = nb::cast(std::move(view));
+                nb::keep_alive_obj(entry, owner);
+                entries.append(entry);
+            }
+            return entries;
+        },
+        "Read-only views of the stored terms of every store, in contract_partially's store order");
 
     cls.def("propagate",
             &MonomialPropagator<NumModes>::propagate,

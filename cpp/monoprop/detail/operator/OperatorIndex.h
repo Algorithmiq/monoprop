@@ -24,6 +24,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <unordered_map>
@@ -224,6 +225,17 @@ public:
             return {};
         }
         return {std::span<const PosT>(&rows_[(i * stride_) + 1], static_cast<size_t>(c))};
+    }
+    /*! @brief Slots per row: the popcount slot plus inline_width_ positions. */
+    [[nodiscard]] auto stride() const -> size_t { return stride_; }
+    /*! @brief The row buffer, size() rows of stride() slots; slots past a row's popcount are unspecified. Invalidated
+     * by any insert. */
+    [[nodiscard]] auto row_buffer() const -> std::span<const PosT> { return {rows_.data(), size_ * stride_}; }
+    /*! @brief The rows stored in overflow_ (marked kOverflowMarker), ascending. */
+    [[nodiscard]] auto spilled_rows() const -> std::vector<size_t> {
+        auto rows = overflow_ | std::views::keys | std::ranges::to<std::vector>();
+        std::ranges::sort(rows);
+        return rows;
     }
     [[nodiscard]] auto memory_bytes() const -> size_t {
         size_t total = rows_.capacity() * sizeof(PosT);
