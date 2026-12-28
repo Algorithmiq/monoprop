@@ -66,12 +66,39 @@ auto cutoff_type_enum_2_str(CutoffType cutoff_type) -> std::string;
 auto basis_str_2_enum(const std::string &basis) -> Basis;
 auto basis_enum_2_str(Basis basis) -> std::string;
 
-/** @brief Moves `values` into a NumPy array that owns them. */
-template <typename T>
-auto owned_array(std::vector<T> &&values) -> nb::ndarray<nb::numpy, T, nb::ndim<1>> {
-    auto *held = new std::vector<T>(std::move(values));
-    const nb::capsule release(held, [](void *p) noexcept { delete static_cast<std::vector<T> *>(p); });
-    return {held->data(), {held->size()}, release};
+/** @brief A read-only NumPy view of `values`, a member of the bound object `owner`, which the array keeps alive. */
+template <typename T, typename Owner>
+auto member_array(const std::vector<T> &values, const Owner &owner) -> nb::ndarray<nb::numpy, const T, nb::ndim<1>> {
+    return {values.data(), {values.size()}, nb::find(owner)};
+}
+
+/** @brief Binds StoredTermsView; its arrays are read-only and keep the view alive. */
+template <size_t NumModes>
+auto bind_stored_terms_view(nb::module_ &mod) -> void {
+    using View = StoredTermsView<NumModes>;
+    using Positions = nb::ndarray<nb::numpy, const typename View::PosT, nb::ndim<2>>;
+
+    nb::class_<View>(mod, std::format("StoredTermsView{:03d}", NumModes).c_str())
+        .def_prop_ro(
+            "positions",
+            [](const View &self) {
+                return Positions(self.positions.data(),
+                                 {self.positions.size() / self.stride, self.stride},
+                                 nb::find(self));
+            },
+            "The row buffer, one row per term, without a copy")
+        .def_prop_ro(
+            "spilled_rows",
+            [](const View &self) { return member_array(self.spilled_rows, self); },
+            "The spilled rows, ascending")
+        .def_prop_ro(
+            "spilled_offsets",
+            [](const View &self) { return member_array(self.spilled_offsets, self); },
+            "Where each spilled row starts in spilled_positions, and the end")
+        .def_prop_ro(
+            "spilled_positions",
+            [](const View &self) { return member_array(self.spilled_positions, self); },
+            "The set bit positions of every spilled row, concatenated");
 }
 
 /** @brief The operator memory breakdown as the dict `operator_memory_breakdown()` returns. */
@@ -101,6 +128,8 @@ auto operator_breakdown_dict(const monoprop::detail::MPOperatorMemoryBreakdown<N
 template <size_t NumModes>
 auto bind_monomial_propagator(nb::module_ &mod) -> void {
     using namespace monoprop;
+
+    bind_stored_terms_view<NumModes>(mod);
 
     auto name = std::format("MonomialPropagator{:03d}", NumModes);
     auto cls = nb::class_<MonomialPropagator<NumModes>>(mod, name.c_str());
@@ -179,22 +208,15 @@ auto bind_monomial_propagator(nb::module_ &mod) -> void {
         "forget_graph"_a = false,
         "Replace the evolved coefficients (contract_partially's layout), optionally dropping the graph");
 
-    // The row buffers are viewed in place; their owner is this Python object, so a view keeps the propagator alive.
+    // The row buffers are viewed in place, so each view keeps this propagator alive.
     cls.def(
         "stored_terms",
         [](const MonomialPropagator<NumModes> &self) {
-            using PosT = typename StoredTermsView<NumModes>::PosT;
-            auto views = self.stored_terms();
-            const nb::handle owner = nb::find(self);
-            nb::list entries;
-            for (auto &view : views) {
-                nb::dict entry;
-                const size_t rows = view.positions.size() / view.stride;
-                entry["positions"] =
-                    nb::ndarray<nb::numpy, const PosT, nb::ndim<2>>(view.positions.data(), {rows, view.stride}, owner);
-                entry["spilled_rows"] = owned_array(std::move(view.spilled_rows));
-                entry["spilled_offsets"] = owned_array(std::move(view.spilled_offsets));
-                entry["spilled_positions"] = owned_array(std::move(view.spilled_positions));
+            const nb::object owner = nb::find(self);
+            nb::typed<nb::list, StoredTermsView<NumModes>> entries;
+            for (auto &view : self.stored_terms()) {
+                const nb::object entry = nb::cast(std::move(view));
+                nb::keep_alive_obj(entry, owner);
                 entries.append(entry);
             }
             return entries;
