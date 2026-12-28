@@ -106,8 +106,7 @@ BOOST_AUTO_TEST_CASE(set_parameter_mapping_per_layer_still_works) {
     BOOST_TEST(std::ranges::all_of(sim.parameter_mapping(), [](size_t p) { return p == 0; }));
 }
 
-// relabel copies each LayerCore, whose lazily-built derivative exchange layout is eval-time cache, not
-// data: a mapping set after a gradient must behave exactly like one set before it.
+// A mapping set after a gradient must behave exactly like one set before it.
 BOOST_AUTO_TEST_CASE(set_parameter_mapping_after_gradient_matches_before) {
     const std::vector<VecZ> monos{{0}, {1}, {2}};
     const VecD params{0.3, 0.4};
@@ -119,7 +118,6 @@ BOOST_AUTO_TEST_CASE(set_parameter_mapping_after_gradient_matches_before) {
 
     auto after = make_sim();
     after.build_graph(monos, VecZ{0, 1, 2}, VecD{1.0, 1.0, 1.0}, VecZ{0, 0, 1});
-    // Materialize the derivative layout first, then relabel: the copied cores must not inherit it.
     static_cast<void>(after.expectation_value_and_gradient(VecD{0.1, 0.2, 0.5}));
     after.set_parameter_mapping(VecZ{0, 1});
     const auto [value_after, grad_after] = after.expectation_value_and_gradient(params);

@@ -170,8 +170,7 @@ struct LayerCore final {
     std::vector<uint64_t> generator_words;
     uint64_t scaled_count = 0;
 
-    // Rotation angle = parameters[param_index] * gen_coeff.
-    size_t param_index = 0;
+    // Rotation angle = parameters[Layer::param_index()] * gen_coeff.
     double gen_coeff = 0.0;
     // Shared by all layers of one multi-term gate; absolute across build_graph calls (parameter_mapping).
     size_t gate_index = 0;

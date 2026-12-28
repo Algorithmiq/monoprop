@@ -106,7 +106,6 @@ struct LayerTraversal final {
     // Both sides of the exchange layout derive from these.
     auto cross_rank() const -> const PackedCrossRankStorage & { return core_->cross_rank; }
 
-    auto param_index() const -> size_t { return core_->param_index; }
     auto gen_coeff() const -> double { return core_->gen_coeff; }
     auto gate_index() const -> size_t { return core_->gate_index; }
 
@@ -165,6 +164,9 @@ struct Layer final {
     //! Move the layer onto another core, keeping its frame, own-rows part and stored set.
     auto set_core(std::shared_ptr<const LayerCore> core) -> void { core_ = std::move(core); }
 
+    auto param_index() const -> size_t { return param_index_; }
+    auto set_param_index(size_t param_index) -> void { param_index_ = param_index; }
+
     //! This layer replaying the stored set `pruned_cos` instead of its fold (same core and frame).
     auto with_pruned_cos(CosMask pruned_cos) const -> Layer {
         Layer out = *this;
@@ -181,6 +183,7 @@ struct Layer final {
 
 private:
     std::shared_ptr<const LayerCore> core_;
+    size_t param_index_ = 0;
     std::optional<CosMask> pruned_cos_;
     std::shared_ptr<const RowFrame> frame_;
     std::shared_ptr<const CosMask> own_cos_;

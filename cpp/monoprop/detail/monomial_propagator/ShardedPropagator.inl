@@ -528,10 +528,7 @@ auto MonomialPropagator<NumModes>::set_parameter_mapping(const VecZ &parameter_m
                 const size_t new_param_index = per_layer
                                                    ? parameter_mapping[count - 1 - layer]
                                                    : parameter_mapping[graph.get_layer_traversal(layer).gate_index()];
-                auto &target = graph.get_layer(layer);
-                auto new_core = std::make_shared<LayerCore>(target.core());
-                new_core->param_index = new_param_index;
-                target.set_core(std::move(new_core));
+                graph.get_layer(layer).set_param_index(new_param_index);
             }
         });
     });
