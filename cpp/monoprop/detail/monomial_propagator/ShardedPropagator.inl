@@ -802,7 +802,11 @@ auto MonomialPropagator<NumModes>::load_coefficients(std::span<const double> coe
             // unscored state row is applied over the loaded values later.
             static_cast<void>(state.op.current_picture(schrodinger_));
             const auto block = coeffs.subspan(offsets[shard], offsets[shard + 1] - offsets[shard]);
-            (schrodinger_ ? state.op.state_coeffs : state.op.op_coeffs).assign(block.begin(), block.end());
+            auto &target = schrodinger_ ? state.op.state_coeffs : state.op.op_coeffs;
+            // A vector may not be assigned from its own range; it holds the values already.
+            if (block.data() != target.data()) {
+                target.assign(block.begin(), block.end());
+            }
             if (forget_graph) {
                 state.graph = MPGraph(schrodinger_);
             }

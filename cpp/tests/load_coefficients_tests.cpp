@@ -114,3 +114,25 @@ BOOST_AUTO_TEST_CASE(load_coefficients_validation_and_side_effects) {
         }
     }
 }
+
+// The propagator's own coefficient vector is a valid argument. Only one shard has it whole, so this case is not named
+// load_coefficients_*, which would add it to the T = 4 launch.
+BOOST_AUTO_TEST_CASE(loading_own_coefficients_keeps_them_and_forgets_graph) {
+    const auto data = load_case_data<kNumModes>("random_exact.msgpack");
+    for (const auto &sch : kPictures) {
+        BOOST_TEST_CONTEXT("schrodinger=" << sch.has_value()) {
+            auto sim = built_sim(data, sch);
+            sim.contract_partially(data.parameters, true);
+            const double energy = sim.expectation_value({});
+            const VecD own = sim.contract_partially({}, false);
+            sim.build_graph(data.majoranas, data.param_inds, data.gen_coeffs);
+            sim.load_coefficients(sim.mp_op().current_picture(sch.has_value()), true);
+            BOOST_TEST(sim.graph_layers() == 0U);
+            const VecD kept = sim.contract_partially({}, false);
+            BOOST_REQUIRE(kept.size() >= own.size());
+            BOOST_TEST(VecD(kept.begin(), kept.begin() + static_cast<std::ptrdiff_t>(own.size())) == own,
+                       boost::test_tools::per_element());
+            BOOST_TEST(sim.expectation_value({}) == energy, boost::test_tools::tolerance(1e-10));
+        }
+    }
+}
