@@ -13,6 +13,9 @@ expands an operator in the Majorana basis and propagates it through a circuit,
 truncating terms that contribute little. It scales to large systems by partitioning
 the operator across cores and across nodes with MPI.
 
+The library and its algorithms are described in the paper
+[*monoprop: Scaling Pauli and Majorana propagation via Anticommutation Indices*](https://arxiv.org/abs/2610.21000).
+
 > [!WARNING]
 > This package is under active development. This project follows [Semantic Versioning](https://semver.org/). While in `0.x.y`, breaking changes may occur in minor releases.
 > Pin your version if you depend on it. If you have feedback, please [open an issue](https://github.com/Algorithmiq/monoprop/issues/new).
@@ -257,7 +260,22 @@ must update the relevant docs in the same change:
 
 ## Citation
 
-If you use `monoprop` in your research, please cite:
+If you use `monoprop` in your research, please cite the paper that describes it:
+
+```bibtex
+@ARTICLE{Miller2026-monoprop,
+  title         = "{monoprop: Scaling Pauli and Majorana propagation via Anticommutation Indices}",
+  author        = "Miller, Aaron",
+  journal       = "arXiv [quant-ph]",
+  year          =  2026,
+  eprint        = "2610.21000",
+  archivePrefix = "arXiv",
+  primaryClass  = "quant-ph",
+  url           = "https://arxiv.org/abs/2610.21000"
+}
+```
+
+and, for the Majorana Propagation method itself:
 
 ```bibtex
 @ARTICLE{Miller2025-aj,

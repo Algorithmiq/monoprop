@@ -24,6 +24,17 @@ preferred-citation:
   authors:
   - family-names: "Miller"
     given-names: "Aaron"
+  title: "monoprop: Scaling Pauli and Majorana propagation via Anticommutation Indices"
+  journal: "arXiv"
+  month: 10
+  year: 2026
+  url: "https://arxiv.org/abs/2610.21000"
+  doi: "10.48550/arXiv.2610.21000"
+references:
+- type: article
+  authors:
+  - family-names: "Miller"
+    given-names: "Aaron"
   - family-names: "Holmes"
     given-names: "Zoë"
   - family-names: "Salehi"
@@ -43,4 +54,4 @@ preferred-citation:
   month: 3
   year: 2025
   url: "https://arxiv.org/abs/2503.18939"
-  arxiv: "2503.18939"
+  doi: "10.48550/arXiv.2503.18939"
