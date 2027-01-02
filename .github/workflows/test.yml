@@ -128,7 +128,7 @@ jobs:
       # !cancelled(): a failing test step must still report the results it wrote.
       - name: Upload serial test results to Codecov
         if: ${{ !cancelled() }}
-        uses: codecov/codecov-action@v7.1.1
+        uses: codecov/codecov-action@v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: pytest-${{ steps.test-group-label.outputs.label }}.xml, ctest-serial-${{ steps.test-group-label.outputs.label }}.xml
@@ -138,7 +138,7 @@ jobs:
 
       - name: Upload MPI test results to Codecov
         if: ${{ !cancelled() && matrix.mpi == 'on' }}
-        uses: codecov/codecov-action@v7.1.1
+        uses: codecov/codecov-action@v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: >-
